@@ -938,6 +938,8 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <div>
       <h3>Routing to the active mark</h3>
       <p>The Route button on the map works out the fastest way from the boat to the active mark with the boat's polar (learned polar if you use it), the tack cost measured on this boat, and the forecast wind if a GRIB covers the route (else the wind measured now, held constant). It is recomputed every two minutes and when the forecast changes. There is no coastline in MaxRace: the route can cross land, so check it on the chart.</p>
+      <div class="row"><label>Draft <input type="number" id="rtDraft" step="0.1" min="0.5" max="6" style="width:64px"> m</label><label>Safety margin <input type="number" id="rtMargin" step="0.5" min="0" max="10" style="width:64px"> m</label></div>
+      <p style="margin:4px 0 8px;color:var(--muted)">Routes keep out of land, of water shallower than draft + margin and of closed areas. Depth: EMODnet grid of about 115 m, so small isolated rocks can be missing: not for navigation.</p>
       <div class="row"><button class="btn" id="rtEns">Ensemble (±15°, ±10%)</button><button class="btn" id="rtDep">Best departure (next 12 h)</button></div>
       <div class="msg" id="rtMsg">Choose Route on the map.</div>
     </div>
@@ -1056,7 +1058,8 @@ var P=normPolar(load("polar",null)||makeDemo());
 var course=load("course",null)||{marks:[],seq:[],idx:0,auto:true,radius:100};
 // Areas closed to navigation (race notices, harbour-office ordinances): drawn on the map in red, spoken when close.
 // Built-in ones are added once; "until" is the last day they apply. Marks of known race areas are added once too (not to the sequence).
-var AREAS_PRESET=[{id:"cip2627-c03",name:"ZONA VIETATA (ordigno, Com. 03)",until:"2027-02-14",
+var AREAS_PRESET=[{id:"cip2627-c03",name:"ZONA VIETATA (ordigno, Com. 03)",until:"2026-12-04",   // lifted by notice 04 of 5 Dec 2026
+ 
   pts:[[44+21.1470/60,8+34.2672/60],[44+20.6682/60,8+35.3281/60],[44+19.9518/60,8+34.2312/60],[44+20.6811/60,8+33.4046/60]]}];
 var MARKS_PRESET=[{n:"CIP BOA 1",lat:44+21.750/60,lon:8+38.364/60},{n:"CIP BOA 2",lat:44+19.700/60,lon:8+32.600/60}];
 var areas=load("areas",[]);
@@ -1064,6 +1067,8 @@ var areas=load("areas",[]);
   var seen=load("areaSeen",{}),ch=false;
   AREAS_PRESET.forEach(function(a){if(seen[a.id])return;seen[a.id]=1;if(!areas.some(function(x){return x.id===a.id;})){areas.push(JSON.parse(JSON.stringify(a)));ch=true;}});
   MARKS_PRESET.forEach(function(m){if(seen[m.n])return;seen[m.n]=1;if(!course.marks.some(function(x){return x.name===m.n;})){course.marks.push({id:"m"+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:m.n,lat:m.lat,lon:m.lon});save("course",course);}});
+  // a built-in area whose end date changed (a notice lifted it): the stored copy follows
+  AREAS_PRESET.forEach(function(a){areas.forEach(function(x){if(x.id===a.id&&x.until!==a.until){x.until=a.until;ch=true;}});});
   save("areaSeen",seen);if(ch)save("areas",areas);
 })();
 // the coastline (coast-liguria.js, OpenStreetMap): decoded once into [lat,lon] lines with their bounding boxes
@@ -1074,6 +1079,31 @@ function coast(){
     b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1]);}return {p:pts,b:b};});
   return coastLines;
 }
+// the depth grid (depth-liguria.js, EMODnet): decoded once; depthAt -> metres (30.5 = deeper), -1 = land, null = outside the grid
+var depthGrid=null;
+function depthData(){
+  if(depthGrid||!window.MR_DEPTH)return depthGrid;
+  var D=window.MR_DEPTH,bin=atob(D.rle),g=new Uint8Array(D.rows*D.cols),k=0;
+  for(var i=0;i+1<bin.length;i+=2){var v=bin.charCodeAt(i),n=bin.charCodeAt(i+1);g.fill(v,k,k+n);k+=n;}
+  depthGrid={g:g,D:D};return depthGrid;
+}
+function depthAt(lat,lon){
+  var z=depthData();if(!z)return null;var D=z.D,r=Math.floor((D.lat0-lat)/D.step),c=Math.floor((lon-D.lon0)/D.step);
+  if(r<0||c<0||r>=D.rows||c>=D.cols)return null;var v=z.g[r*D.cols+c];return v===255?-1:v/2;
+}
+// water the boat must keep out of: draft + safety margin (Settings > Routing), per boat
+var hull=load("hull",{draft:2,margin:1.5});
+function minDepth(){return (fin(hull.draft)?hull.draft:2)+(fin(hull.margin)?hull.margin:1.5);}
+// OpenSeaMap hazards: rocks and reefs always; wrecks and obstructions only when they are awash or known shallower than we draw
+function hazardList(){return window.MR_HAZARDS?window.MR_HAZARDS.list:[];}
+function hazardBlocks(h){var dep=parseFloat(h[4]);if(h[2]==="r"||h[2]==="f")return true;if(/awash|dry|covers|part/.test(h[3]))return true;return fin(dep)&&dep<minDepth();}
+function hazardRadius(h){return h[2]==="f"?120:h[2]==="r"?60:40;}   // metres kept clear around it
+function hazardNear(lat,lon,extra){
+  var k=111120*Math.cos(lat*D2R),best=null,L=hazardList();
+  for(var i=0;i<L.length;i++){var h=L[i];if(!hazardBlocks(h))continue;var d=Math.hypot((h[1]-lon)*k,(h[0]-lat)*111120)-hazardRadius(h);if(d<(extra||0)&&(!best||d<best.d))best={h:h,d:Math.max(0,d)};}
+  return best;
+}
+function tooShallow(lat,lon){var d=depthAt(lat,lon);return (d!=null&&d<minDepth())||!!hazardNear(lat,lon,0);}   // land counts (-1)
 function liveAreas(){var t=new Date().toISOString().slice(0,10);return areas.filter(function(a){return !a.until||a.until>=t;});}
 // nearest closed area: distance in metres from (lat,lon) to its edge, 0 when inside
 function areaNear(lat,lon){
@@ -1720,6 +1750,24 @@ function drawMap(){
   for(var gx=gx0;gx<=gx1;gx+=step){var a=sc([gx,0]);ctx.moveTo(a[0],0);ctx.lineTo(a[0],H);}
   for(var gy=gy0;gy<=gy1;gy+=step){var b=sc([0,gy]);ctx.moveTo(0,b[1]);ctx.lineTo(W,b[1]);}
   ctx.stroke();
+  // water too shallow for this boat (draft + margin) and land from the depth grid: shaded cells, when they are big enough to see
+  (function(){
+    var z=depthData();if(!z)return;var D=z.D,cell=D.step*60*s;if(cell<2.5*d)return;
+    var la0=lat0+(cy-H/2/s)/60,la1=lat0+(cy+H/2/s)/60,lo0=lon0+(cx-W/2/s)/(60*k),lo1=lon0+(cx+W/2/s)/(60*k);
+    var r0=Math.max(0,Math.floor((D.lat0-la1)/D.step)),r1=Math.min(D.rows-1,Math.ceil((D.lat0-la0)/D.step)),c0=Math.max(0,Math.floor((lo0-D.lon0)/D.step)),c1=Math.min(D.cols-1,Math.ceil((lo1-D.lon0)/D.step));
+    if(r1<r0||c1<c0||(r1-r0)*(c1-c0)>250000)return;
+    var need=minDepth()*2;
+    for(var r=r0;r<=r1;r++)for(var c=c0;c<=c1;c++){var v=z.g[r*D.cols+c];if(v>=need&&v!==255)continue;
+      var a=sc(nm(D.lat0-r*D.step,D.lon0+c*D.step));ctx.fillStyle=v===255?"rgba(140,120,90,0.35)":"rgba(227,150,43,0.30)";ctx.fillRect(a[0],a[1],cell+0.5,cell+0.5);}
+  })();
+  // rocks, reefs, wrecks, obstructions (OpenSeaMap)
+  (function(){
+    if(s<60*d)return;
+    hazardList().forEach(function(h){var a=sc(nm(h[0],h[1]));if(a[0]<-20||a[1]<-20||a[0]>W+20||a[1]>H+20)return;
+      var bl=hazardBlocks(h),r=Math.max(4*d,hazardRadius(h)/1852*60*s/60*60/60);ctx.strokeStyle=bl?"#E3242B":col("--muted");ctx.lineWidth=1.5*d;
+      ctx.beginPath();ctx.arc(a[0],a[1],Math.max(4*d,hazardRadius(h)/1852*s),0,6.2832);ctx.stroke();
+      ctx.fillStyle=ctx.strokeStyle;ctx.font="700 "+(10*d)+"px Barlow, sans-serif";ctx.textAlign="center";ctx.fillText({r:"✚",w:"⚓︎",o:"✕",f:"≋"}[h[2]]||"✕",a[0],a[1]+3.5*d);});
+  })();
   // the coast: a thin line, only the parts near the view
   (function(){
     var la0=lat0+(cy-H/2/s)/60,la1=lat0+(cy+H/2/s)/60,lo0=lon0+(cx-W/2/s)/(60*k),lo1=lon0+(cx+W/2/s)/(60*k);
@@ -1729,7 +1777,7 @@ function drawMap(){
       c.p.forEach(function(p,i){var z=sc(nm(p[0],p[1]));if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});
     });
     ctx.stroke();
-    if(coastLines&&coastLines.length){ctx.fillStyle=col("--muted");ctx.font=(9*d)+"px Barlow, sans-serif";ctx.textAlign="right";ctx.fillText("Costa © OpenStreetMap",W-6*d,H-6*d);}
+    if(coastLines&&coastLines.length){ctx.fillStyle=col("--muted");ctx.font=(9*d)+"px Barlow, sans-serif";ctx.textAlign="right";ctx.fillText("Costa e pericoli © OpenStreetMap · fondale © EMODnet · non per navigazione",W-6*d,H-6*d);}
   })();
   // closed areas: red, hatched
   liveAreas().forEach(function(a){
@@ -2345,7 +2393,7 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // for the voice (voice.js): what it reads out
   tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2727,7 +2775,7 @@ function routeInputs(){
   if(!hasG&&!measured)return {err:"No wind: load a GRIB or wait for the instruments."};
   var wind=function(t,la,lo){var f=hasG?MRGrib.sample(gribWind,la,lo,t):null;if(f)return {tws_kn:f.tws_kn,twd_deg:f.twd_deg};return measured&&(!hasG||t-t0<600000)?{tws_kn:tws,twd_deg:twd}:null;};
   var stepMin=Math.max(1,Math.min(15,Math.round(bd.d/8*60/40)));
-  return {start:{lat:S.lat,lon:S.lon},dest:{lat:mk.lat,lon:mk.lon},t0:t0,wind:wind,polar:polarBsp,tackSec:tackCost(tws),stepMin:stepMin,headingStep:5,maxHours:Math.max(2,Math.min(48,bd.d/2+4)),arriveNm:Math.max(0.03,Math.min(0.2,bd.d/100)),
+  return {keepFronts:true,blocked:tooShallow,exclude:liveAreas().map(function(a){return a.pts;}),checkNm:0.05,start:{lat:S.lat,lon:S.lon},dest:{lat:mk.lat,lon:mk.lon},t0:t0,wind:wind,polar:polarBsp,tackSec:tackCost(tws),stepMin:stepMin,headingStep:5,maxHours:Math.max(2,Math.min(48,bd.d/2+4)),arriveNm:Math.max(0.03,Math.min(0.2,bd.d/100)),
     src:hasG?"forecast (GRIB) with the measured wind for the first 10 min":"measured wind held constant",distNm:bd.d};
 }
 function routeCompute(){
@@ -2737,7 +2785,33 @@ function routeCompute(){
   rtMsg(r.ok?"Route "+r.directNm.toFixed(1)+" nm direct, "+r.sailedNm.toFixed(1)+" nm sailed, "+r.tacks+" tack/gybe"+(r.tacks===1?"":"s")+", arrival "+f(r.eta)+" ("+(r.hours<1?Math.round(r.hours*60)+" min":r.hours.toFixed(1)+" h")+"). Wind: "+o.src+".":"No route: "+r.reason+".",r.ok?"ok":"err");
   return r;
 }
+// isochrones: where the boat could be every few minutes, thin lines with the time; a gap where land or shallows cut a front
+function drawIsochrones(ctx,col,d,sc,nm){
+  var F=routeRes.fronts;if(!F||!F.length)return;
+  var stepMin=(F.length>1?(F[1].t-F[0].t):(F[0].t-routeRes.t0))/60000,total=F.length*stepMin;
+  var every=[1,2,5,10,15,20,30,60,120].filter(function(m){return m>=stepMin&&total/m<=12;})[0]||Math.ceil(total/12);
+  var n=Math.max(1,Math.round(every/stepMin)),nb=240,dst=routeRes.path[routeRes.path.length-1];
+  ctx.save();ctx.lineWidth=1.4*d;ctx.font="700 "+(11*d)+"px Barlow, sans-serif";ctx.textAlign="center";
+  for(var i=n-1;i<F.length;i+=n){
+    var f=F[i],raw0=f.pts,lab=null,bestD=Infinity,st=routeRes.path[0],kx=Math.cos(st.lat*D2R);
+    // the outer edge only: a point stays if it reaches at least 85% of the farthest one within 6 sectors on either side
+    // (inside the no-go zone and around land the front has deep dents that drew as a fan of spikes)
+    var dist=raw0.map(function(q){return Math.hypot(q[0]-st.lat,(q[1]-st.lon)*kx);}),pts=[];
+    for(var j0=0;j0<raw0.length;j0++){var mx=0;for(var k2=Math.max(0,j0-6);k2<=Math.min(raw0.length-1,j0+6);k2++)if(Math.abs(raw0[k2][2]-raw0[j0][2])<=6)mx=Math.max(mx,dist[k2]);if(dist[j0]>=0.85*mx)pts.push(raw0[j0].concat([dist[j0]]));}
+    ctx.strokeStyle=col("--accent");ctx.globalAlpha=0.55;ctx.beginPath();
+    for(var j=0;j<pts.length;j++){
+      var a=sc(nm(pts[j][0],pts[j][1])),gap=j===0||Math.abs(pts[j][2]-pts[j-1][2])>8||Math.max(pts[j][3],pts[j-1][3])>1.35*Math.min(pts[j][3],pts[j-1][3]);
+      if(gap)ctx.moveTo(a[0],a[1]);else ctx.lineTo(a[0],a[1]);
+      var dd=Math.hypot(pts[j][0]-dst.lat,(pts[j][1]-dst.lon)*Math.cos(dst.lat*D2R));if(dd<bestD){bestD=dd;lab=a;}
+    }
+    ctx.stroke();
+    if(lab){var m=Math.round((f.t-routeRes.t0)/60000),txt=m<60?m+"′":Math.floor(m/60)+"h"+(m%60?("0"+m%60).slice(-2):"");
+      ctx.globalAlpha=0.9;ctx.lineWidth=3*d;ctx.strokeStyle=col("--face");ctx.strokeText(txt,lab[0],lab[1]-4*d);ctx.fillStyle=col("--accent");ctx.fillText(txt,lab[0],lab[1]-4*d);ctx.lineWidth=1.4*d;}
+  }
+  ctx.restore();
+}
 function drawRoute(ctx,col,d,sc,nm){
+  drawIsochrones(ctx,col,d,sc,nm);
   var p=routeRes.path;ctx.save();ctx.strokeStyle=col("--accent");ctx.lineWidth=3*d;ctx.setLineDash([8*d,5*d]);ctx.globalAlpha=0.9;ctx.beginPath();
   p.forEach(function(q,i){var a=sc(nm(q.lat,q.lon));if(i)ctx.lineTo(a[0],a[1]);else ctx.moveTo(a[0],a[1]);});ctx.stroke();ctx.setLineDash([]);
   ctx.fillStyle=col("--accent");p.forEach(function(q,i){if(i&&i<p.length-1&&fin(p[i-1].twa)&&Math.sign(q.twa)!==Math.sign(p[i-1].twa)){var a=sc(nm(q.lat,q.lon));ctx.beginPath();ctx.arc(a[0],a[1],4*d,0,6.2832);ctx.fill();}});
@@ -2747,6 +2821,8 @@ function drawRoute(ctx,col,d,sc,nm){
 }
 function routeOn(on){routeShow=on;$("routeBtn").setAttribute("aria-pressed",on);clearInterval(routeTimer);if(on){routeCompute();routeTimer=setInterval(function(){if(routeShow){routeCompute();drawMap();}},120000);}drawMap();}
 $("routeBtn").onclick=function(){routeOn(!routeShow);};
+$("rtDraft").value=hull.draft;$("rtMargin").value=hull.margin;
+$("rtDraft").onchange=$("rtMargin").onchange=function(){var a=parseFloat($("rtDraft").value),b=parseFloat($("rtMargin").value);if(fin(a)&&a>0)hull.draft=a;if(fin(b)&&b>=0)hull.margin=b;save("hull",hull);if(routeShow)routeCompute();if(view==="map"||view==="both")drawMap();};
 $("rtEns").onclick=function(){
   var o=routeInputs();if(o.err){rtMsg(o.err,"err");return;}
   var e=MRRouting.ensemble(Object.assign({},o,{dirErrors:[-15,0,15],speedFactors:[0.9,1,1.1]})),s=e.summary;
@@ -4238,7 +4314,7 @@ setPolar(P);
 
 /* ---------- boat profiles ---------- */
 var profiles=null,activeId=null,applying=false;
-var PKEYS=["polar","manv","bow","nmea","skurl","src","boat","calib","corr"];
+var PKEYS=["polar","manv","bow","nmea","skurl","src","boat","calib","corr","hull"];
 function newId(){return "b"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
 function saveProfiles(){try{localStorage.setItem(SP+"profiles",JSON.stringify(profiles));localStorage.setItem(SP+"profile",JSON.stringify(activeId));}catch(e){}syncPush();}
 function activeProf(){if(!profiles)return null;for(var i=0;i<profiles.length;i++)if(profiles[i].id===activeId)return profiles[i];return null;}
@@ -4284,7 +4360,7 @@ function applyProfile(id,quiet){
   setPolar(d.polar||makeDemo());
   manv=d.manv?JSON.parse(JSON.stringify(d.manv)):{rate:8,tack:6,luff:2};
   calib=d.calib?JSON.parse(JSON.stringify(d.calib)):{mans:[],beats:[]};calSeen={};corr=d.corr?JSON.parse(JSON.stringify(d.corr)):{k:1,off:0};plState=null;renderCalib();
-  bowOff=d.bow||0;boatName=d.boat||p.name;
+  bowOff=d.bow||0;boatName=d.boat||p.name;hull=d.hull?JSON.parse(JSON.stringify(d.hull)):{draft:2,margin:1.5};if($("rtDraft")){$("rtDraft").value=hull.draft;$("rtMargin").value=hull.margin;}
   var nm=d.nmea||{};$("nmProto").value=nm.proto||"tcp";$("nmHost").value=nm.host||"";$("nmPort").value=nm.port||"";$("skUrl").value=d.skurl||"";
   $("mRate").value=manv.rate;$("mTack").value=manv.tack;$("mLuff").value=manv.luff;$("bowIn").value=bowOff;$("boatIn").value=boatName;
   $("polarIn").value=d.polar?polarToText(d.polar):"";
@@ -4297,7 +4373,7 @@ function applyProfile(id,quiet){
 }
 function captureAll(){var d={};PKEYS.forEach(function(k){var v=load(k,undefined);if(v!==undefined&&v!==null)d[k]=v;});return d;}
 // the team's boats, built in (same ids as on the Mac program, so sharing does not duplicate them)
-var PRESET_BOATS=[{"id":"bhanse370e0001","name":"HANSE 370E","data":{"boat":"HANSE 370E","manv":{"rate":11,"tack":6,"luff":2},"src":"nmea","nmea":{"proto":"tcp","host":"10.45.20.69","port":10110},"polar":{"name":"Hanse 370e ORC 2026","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[49.6,52.0,60.0,75.0,90.0,110.0,120.0,135.0,139.5],"v":[3.44,3.61,4.03,4.45,4.51,4.13,3.78,3.25,3.05]},{"a":[46.8,52.0,60.0,75.0,90.0,110.0,120.0,135.0,143.3],"v":[4.72,5.12,5.55,5.96,6.04,5.68,5.34,4.74,4.3]},{"a":[44.9,52.0,60.0,75.0,90.0,110.0,120.0,135.0,147.1],"v":[5.62,6.18,6.57,6.94,7.04,6.77,6.53,5.93,5.28]},{"a":[43.1,52.0,60.0,75.0,90.0,110.0,120.0,135.0,148.8],"v":[6.18,6.84,7.17,7.48,7.6,7.48,7.33,6.86,6.15]},{"a":[42.0,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.5],"v":[6.42,7.12,7.44,7.79,7.97,7.95,7.83,7.48,6.82]},{"a":[39.7,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,154.9],"v":[6.62,7.33,7.55,7.97,8.29,8.37,8.26,7.92,7.41,7.14]},{"a":[39.2,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,160.4],"v":[6.77,7.52,7.74,8.09,8.53,8.77,8.69,8.34,7.8,7.35]},{"a":[39.3,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,178.1],"v":[6.86,7.64,7.91,8.35,8.8,9.5,9.63,9.23,8.51,7.67]},{"a":[40.5,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,178.1],"v":[6.85,7.63,7.93,8.49,8.97,9.98,10.76,10.44,9.3,8.3]}],"pts":true,"demo":false}}},{"id":"bmv23x6m2msqz","name":"GRILLO PARLANTE","data":{"polar":{"name":"Custom polar","tws":[6,8,10,12,14,16,20,24],"cols":[{"a":[49.1,52,60,75,90,110,120,135,138.4,150],"v":[6.25,6.58,7.28,7.94,7.94,7.93,7.58,6.4,6.1,5.27]},{"a":[47.5,52,60,75,90,110,120,135,140.2,150],"v":[7.83,8.4,9.12,9.72,9.7,9.96,9.55,8.3,7.77,6.89]},{"a":[45.7,52,60,75,90,110,120,135,142,150],"v":[8.72,9.5,10.16,10.82,10.86,11.28,10.93,9.86,9.12,8.31]},{"a":[43.6,52,60,75,90,110,120,135,143.8,150],"v":[9.16,10.12,10.71,11.45,11.65,11.98,11.91,11.06,10.17,9.48]},{"a":[42.5,52,60,75,90,110,120,135,145.7,150],"v":[9.47,10.51,11.09,11.81,12.22,12.45,12.63,11.96,10.92,10.42]},{"a":[42,52,60,75,90,110,120,135,148.9,150],"v":[9.65,10.77,11.35,12.08,12.61,12.84,13.11,12.69,11.35,11.22]},{"a":[42.2,52,60,75,90,110,120,135,150,162.8],"v":[9.89,11.02,11.63,12.47,13.12,13.46,13.93,14.06,12.57,11.62]},{"a":[42.7,52,60,75,90,110,120,135,150,166.4],"v":[10,11.12,11.77,12.7,13.5,14.08,14.66,15.64,13.79,12.69]}],"pts":true,"demo":false},"nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"src":"nmea","boat":"GRILLO PARLANTE","manv":{"rate":6,"tack":10,"luff":2},"bow":30}},{"id":"bmv51v86dmflj","name":"CAPE31 MILKWAVE","data":{"boat":"CAPE31 MILKWAVE","src":"nmea","nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"polar":{"name":"Custom polar","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[45.4,52,60,75,90,110,120,135,139.3,150],"v":[3.77,4.14,4.44,4.65,4.5,4.55,4.4,3.91,3.69,3.23]},{"a":[42.7,52,60,75,90,110,120,135,142,150],"v":[5.17,5.78,6.08,6.3,6.19,6.43,6.32,5.63,5.18,4.71]},{"a":[40.7,52,60,75,90,110,120,135,145.3,150],"v":[6.09,6.8,7.03,7.19,7.17,7.56,7.51,7.04,6.29,5.97]},{"a":[38.8,52,60,75,90,110,120,135,148.9,150],"v":[6.51,7.3,7.57,7.85,7.82,8.36,8.52,7.98,7.09,7.01]},{"a":[38.7,52,60,75,90,110,120,135,150,150.3],"v":[6.7,7.5,7.85,8.38,8.56,8.94,9.37,9.04,7.91,7.9]},{"a":[38.6,52,60,75,90,110,120,135,146.5,150],"v":[6.81,7.64,8.03,8.67,9.22,9.49,10.04,10.29,9.17,8.83]},{"a":[38.5,52,60,75,90,110,120,135,145.3,150],"v":[6.87,7.75,8.18,8.92,9.65,10.01,10.69,11.54,10.48,9.96]},{"a":[38.6,52,60,75,90,110,120,135,144.3,150],"v":[6.97,7.9,8.37,9.23,10.28,11.28,11.9,13.42,13.87,13]},{"a":[39.7,52,60,75,90,110,120,135,149,150],"v":[6.97,7.87,8.39,9.41,10.72,12.41,13.06,15.35,16.83,16.66]}],"pts":true,"demo":false},"bow":10}}];
+var PRESET_BOATS=[{"id":"bhanse370e0001","name":"HANSE 370E","data":{"boat":"HANSE 370E","hull":{"draft":1.98,"margin":1.5},"manv":{"rate":11,"tack":6,"luff":2},"src":"nmea","nmea":{"proto":"tcp","host":"10.45.20.69","port":10110},"polar":{"name":"Hanse 370e ORC 2026","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[49.6,52.0,60.0,75.0,90.0,110.0,120.0,135.0,139.5],"v":[3.44,3.61,4.03,4.45,4.51,4.13,3.78,3.25,3.05]},{"a":[46.8,52.0,60.0,75.0,90.0,110.0,120.0,135.0,143.3],"v":[4.72,5.12,5.55,5.96,6.04,5.68,5.34,4.74,4.3]},{"a":[44.9,52.0,60.0,75.0,90.0,110.0,120.0,135.0,147.1],"v":[5.62,6.18,6.57,6.94,7.04,6.77,6.53,5.93,5.28]},{"a":[43.1,52.0,60.0,75.0,90.0,110.0,120.0,135.0,148.8],"v":[6.18,6.84,7.17,7.48,7.6,7.48,7.33,6.86,6.15]},{"a":[42.0,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.5],"v":[6.42,7.12,7.44,7.79,7.97,7.95,7.83,7.48,6.82]},{"a":[39.7,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,154.9],"v":[6.62,7.33,7.55,7.97,8.29,8.37,8.26,7.92,7.41,7.14]},{"a":[39.2,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,160.4],"v":[6.77,7.52,7.74,8.09,8.53,8.77,8.69,8.34,7.8,7.35]},{"a":[39.3,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,178.1],"v":[6.86,7.64,7.91,8.35,8.8,9.5,9.63,9.23,8.51,7.67]},{"a":[40.5,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,178.1],"v":[6.85,7.63,7.93,8.49,8.97,9.98,10.76,10.44,9.3,8.3]}],"pts":true,"demo":false}}},{"id":"bmv23x6m2msqz","name":"GRILLO PARLANTE","data":{"polar":{"name":"Custom polar","tws":[6,8,10,12,14,16,20,24],"cols":[{"a":[49.1,52,60,75,90,110,120,135,138.4,150],"v":[6.25,6.58,7.28,7.94,7.94,7.93,7.58,6.4,6.1,5.27]},{"a":[47.5,52,60,75,90,110,120,135,140.2,150],"v":[7.83,8.4,9.12,9.72,9.7,9.96,9.55,8.3,7.77,6.89]},{"a":[45.7,52,60,75,90,110,120,135,142,150],"v":[8.72,9.5,10.16,10.82,10.86,11.28,10.93,9.86,9.12,8.31]},{"a":[43.6,52,60,75,90,110,120,135,143.8,150],"v":[9.16,10.12,10.71,11.45,11.65,11.98,11.91,11.06,10.17,9.48]},{"a":[42.5,52,60,75,90,110,120,135,145.7,150],"v":[9.47,10.51,11.09,11.81,12.22,12.45,12.63,11.96,10.92,10.42]},{"a":[42,52,60,75,90,110,120,135,148.9,150],"v":[9.65,10.77,11.35,12.08,12.61,12.84,13.11,12.69,11.35,11.22]},{"a":[42.2,52,60,75,90,110,120,135,150,162.8],"v":[9.89,11.02,11.63,12.47,13.12,13.46,13.93,14.06,12.57,11.62]},{"a":[42.7,52,60,75,90,110,120,135,150,166.4],"v":[10,11.12,11.77,12.7,13.5,14.08,14.66,15.64,13.79,12.69]}],"pts":true,"demo":false},"nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"src":"nmea","boat":"GRILLO PARLANTE","manv":{"rate":6,"tack":10,"luff":2},"bow":30}},{"id":"bmv51v86dmflj","name":"CAPE31 MILKWAVE","data":{"boat":"CAPE31 MILKWAVE","src":"nmea","nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"polar":{"name":"Custom polar","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[45.4,52,60,75,90,110,120,135,139.3,150],"v":[3.77,4.14,4.44,4.65,4.5,4.55,4.4,3.91,3.69,3.23]},{"a":[42.7,52,60,75,90,110,120,135,142,150],"v":[5.17,5.78,6.08,6.3,6.19,6.43,6.32,5.63,5.18,4.71]},{"a":[40.7,52,60,75,90,110,120,135,145.3,150],"v":[6.09,6.8,7.03,7.19,7.17,7.56,7.51,7.04,6.29,5.97]},{"a":[38.8,52,60,75,90,110,120,135,148.9,150],"v":[6.51,7.3,7.57,7.85,7.82,8.36,8.52,7.98,7.09,7.01]},{"a":[38.7,52,60,75,90,110,120,135,150,150.3],"v":[6.7,7.5,7.85,8.38,8.56,8.94,9.37,9.04,7.91,7.9]},{"a":[38.6,52,60,75,90,110,120,135,146.5,150],"v":[6.81,7.64,8.03,8.67,9.22,9.49,10.04,10.29,9.17,8.83]},{"a":[38.5,52,60,75,90,110,120,135,145.3,150],"v":[6.87,7.75,8.18,8.92,9.65,10.01,10.69,11.54,10.48,9.96]},{"a":[38.6,52,60,75,90,110,120,135,144.3,150],"v":[6.97,7.9,8.37,9.23,10.28,11.28,11.9,13.42,13.87,13]},{"a":[39.7,52,60,75,90,110,120,135,149,150],"v":[6.97,7.87,8.39,9.41,10.72,12.41,13.06,15.35,16.83,16.66]}],"pts":true,"demo":false},"bow":10}}];
 (function initProfiles(){
   profiles=load("profiles",null);activeId=load("profile",null);
   if(!profiles||!profiles.length){
@@ -4671,6 +4747,8 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
 <script src="target-tack.js"></script>
 <script src="targets.js"></script>
 <script src="coast-liguria.js"></script>
+<script src="depth-liguria.js"></script>
+<script src="hazards-liguria.js"></script>
 <script src="voicepack.js"></script>
 <script src="llm.js"></script>
 <script src="voice.js"></script>

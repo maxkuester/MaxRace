@@ -1,6 +1,6 @@
 // MaxRace GRIB reader: 10 m wind from GRIB1 and GRIB2 files (what Saildocs, zyGrib, NOAA/GFS and others deliver), and a wind
 // field you can sample at any position and time.
-//   GRIB2: grid template 3.0 (regular lat/lon); packing 5.0 (simple), 5.2 and 5.3 (complex, with spatial differencing);
+//   GRIB2: grid template 3.0 (regular lat/lon); packing 5.0 (simple), 5.2 and 5.3 (complex, with spatial differencing), 5.42 (CCSDS);
 //          wind as U/V (0/2/2, 0/2/3) or direction/speed (0/2/0, 0/2/1) at 10 m above ground; bitmap supported.
 //   GRIB1: regular lat/lon grid; simple packing; U/V (33/34) or direction/speed (31/32) at 10 m above ground.
 //   Not supported (reported in `skipped`, never guessed): JPEG2000 (5.40), PNG (5.41), CCSDS (5.42), GRIB1 second-order packing,
@@ -52,6 +52,55 @@
   }
 
   // ---------- GRIB2 ----------
+  // CCSDS lossless (AEC, CCSDS 121.0-B, as libaec) for GRIB2 template 5.42, used by Meteo-France AROME/ARPEGE and others.
+  // Returns the packed integers X; the caller scales them like simple packing.
+  function aec(sec7, start, m, nb, flags, J, rsi) {
+    var pos = start * 8, total = sec7.length * 8;
+    function rd(k) { var v = 0; for (var i = 0; i < k; i++) { if (pos >= total) throw new Error("CCSDS: data ends early"); v = v * 2 + ((sec7[pos >> 3] >> (7 - (pos & 7))) & 1); pos++; } return v; }
+    function fs() { var c = 0; while (true) { if (pos >= total) throw new Error("CCSDS: data ends early"); if ((sec7[pos >> 3] >> (7 - (pos & 7))) & 1) { pos++; return c; } c++; pos++; } }
+    var pre = !!(flags & 8), padRsi = !!(flags & 32), restricted = !!(flags & 16), signed = !!(flags & 1);
+    if (signed) throw new Error("CCSDS: signed samples");
+    var idLen = nb > 16 ? 5 : nb > 8 ? 4 : (restricted && nb <= 4 ? (nb <= 2 ? 1 : 2) : 3), maxId = (1 << idLen) - 1, ROS = 5;
+    var out = new Float64Array(m), o = 0, xmax = Math.pow(2, nb) - 1;
+    while (o < m) {
+      var rsiStart = o, seq = [];                          // the samples of this reference sample interval, before postprocessing
+      for (var b = 0; b < rsi && rsiStart + seq.length < m; b++) {
+        var ref = pre && b === 0 ? 1 : 0, id = rd(idLen), i, k;
+        if (id === 0) {
+          var se = rd(1);
+          if (ref) seq.push(rd(nb));
+          if (se) {                                        // second extension: pairs from one fundamental sequence code
+            i = ref;
+            while (i < J) { var g = fs(), s = Math.floor((Math.sqrt(8 * g + 1) - 1) / 2), d1 = g - s * (s + 1) / 2; if ((i & 1) === 0) { seq.push(s - d1); i++; } seq.push(d1); i++; }
+          } else {                                         // zero blocks
+            var z = fs() + 1;
+            if (z === ROS) z = Math.min(rsi - b, 64 - (b % 64)); else if (z > ROS) z--;
+            for (k = 0; k < z * J - ref; k++) seq.push(0);
+            b += z - 1;
+          }
+        } else if (id === maxId) {                         // uncompressed
+          for (k = 0; k < J; k++) seq.push(rd(nb));
+        } else {                                           // split sample, k = id - 1
+          var kk = id - 1, hi = [];
+          if (ref) seq.push(rd(nb));
+          for (k = 0; k < J - ref; k++) hi.push(fs());
+          for (k = 0; k < J - ref; k++) seq.push(kk ? hi[k] * Math.pow(2, kk) + rd(kk) : hi[k]);
+        }
+      }
+      if (padRsi && (pos & 7)) pos += 8 - (pos & 7);
+      // inverse preprocessing: unit-delay prediction with the mapping of CCSDS 121.0 (unsigned)
+      var prev = 0;
+      for (k = 0; k < seq.length && o < m; k++, o++) {
+        var x = seq[k];
+        if (pre) {
+          if (k === 0) prev = x;
+          else { var th = Math.min(prev, xmax - prev), dlt; if (x <= 2 * th) dlt = (x & 1) ? -((x + 1) / 2) : x / 2; else dlt = th === prev ? x - th : th - x; prev = prev + dlt; }
+          out[o] = prev;
+        } else out[o] = x;
+      }
+    }
+    return out;
+  }
   function unpack2(rep, sec7, n, bitmap) {
     var tpl = rep.tpl, R = rep.R, E = rep.E, D = rep.D, nb = rep.nbits, out = new Float64Array(n), k, X;
     var scale = Math.pow(2, E), dec = Math.pow(10, -D);
@@ -59,6 +108,8 @@
     X = new Float64Array(m);
     if (tpl === 0) {
       for (k = 0; k < m; k++) X[k] = nb ? bits(sec7, 5 * 8 + k * nb, nb) : 0;
+    } else if (tpl === 42) {
+      X = nb ? aec(sec7, 5, m, nb, rep.flags, rep.block, rep.rsi) : new Float64Array(m);
     } else if (tpl === 2 || tpl === 3) {
       var NG = rep.NG, off = 5 * 8, order = 0, h = [], gmin = 0;
       if (tpl === 3) {
@@ -111,6 +162,7 @@
       } else if (sn === 5) {
         var rt = u(s, 9, 2);
         rep = { n: u(s, 5, 4), tpl: rt, R: f32(s, 11), E: smAt(s, 15, 2), D: smAt(s, 17, 2), nbits: s[19] };
+        if (rt === 42) { rep.flags = s[21]; rep.block = s[22]; rep.rsi = u(s, 23, 2); }
         if (rt === 2 || rt === 3) {
           rep.NG = u(s, 31, 4); rep.widthRef = s[35]; rep.widthBits = s[36]; rep.lenRef = u(s, 37, 4); rep.lenInc = s[41]; rep.lastLen = u(s, 42, 4); rep.lenBits = s[46];
           if (rep.rawMiss = s[22]) rep.missing = true;

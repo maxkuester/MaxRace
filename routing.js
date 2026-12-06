@@ -1,14 +1,16 @@
 // MaxRace routing: isochrone routing from a position to a destination, with the boat's polar and a wind field that changes in space
 // and time (a GRIB, or one measured wind).
 //   route(opts)          fastest route: expands a front of positions step by step, keeps the farthest point in each bearing sector,
-//                        stops when a segment passes the destination. A tack or gybe costs `tackSec` seconds (take it from the
+//                        stops when a segment passes the destination. With opts.keepFronts the result has the isochrones
+//                        (fronts: [{t, pts: [[lat, lon, sector], ...]}]). A tack or gybe costs `tackSec` seconds (take it from the
 //                        measured tack loss). Wind comes from opts.wind(tMs, lat, lon) -> {tws_kn, twd_deg} | null.
 //   departureScan(opts)  the same route for several start times: best departure.
 //   ensemble(opts)       the same route over several wind scenarios (models, or one wind with direction/speed errors): ETA spread.
 //   compare(opts)        named winds (e.g. two models) side by side.
 //   biasWind(wind, b)    a wind corrected by a measured bias (direction in degrees, speed factor).
-// Land: there is no coastline in MaxRace. Keep out of land with exclusion polygons (opts.exclude: [[[lat,lon],...],...]) and/or
-// opts.blocked(lat, lon). Without them the route can cross land: check it on the chart.
+// Land and shallows: the page passes opts.blocked(lat, lon) from its depth grid (EMODnet, land and water shallower than draft +
+// margin) and opts.exclude polygons (closed areas). Segments are sampled every opts.checkNm (default 0.5 nm). Outside the depth
+// grid's area the route can still cross land: check it on the chart.
 // Works in the page (window.MRRouting) and in Node (module.exports).
 (function (root) {
   "use strict";
@@ -72,7 +74,7 @@
           var sec = dt / 1000 - (p.side && p.side !== side ? tackSec : 0);       // a tack or gybe eats part of the step
           if (sec <= 0) continue;
           var nm = v * sec / 3600, q = dest(p.lat, p.lon, h, nm);
-          if (blocked(q.lat, q.lon) || segBlocked(blocked, p, q, 0.5)) continue;
+          if (blocked(q.lat, q.lon) || segBlocked(blocked, p, q, o.checkNm || 0.5)) continue;
           var nt = p.t + dt, node = { lat: q.lat, lon: q.lon, t: nt, parent: p, side: side, hdg: h, twa: twa, tws: w.tws_kn, bsp: v, nm: nm };
           any = true;
           var ap = approach(p, q, dst);
@@ -81,13 +83,14 @@
             if (!best || eta < best.eta) best = { eta: eta, node: node, from: p, f: ap.f };
           }
           var bd = bearDist(start.lat, start.lon, q.lat, q.lon), k = Math.floor(bd.b / binDeg) % nb;
-          node.ds = bd.d;
+          node.ds = bd.d; node.k = k;
           if (!bins[k] || node.ds > bins[k].ds) bins[k] = node;
         }
       }
       if (!any) return { ok: false, reason: noWind ? "the wind data does not cover the route" : "no way forward (zones or no wind)", steps: s };
       front = Object.keys(bins).map(function (k) { return bins[k]; });
-      if (keep) fronts.push(front.map(function (n) { return [n.lat, n.lon]; }));
+      // an isochrone: where the boat can be at this time, as [lat, lon, bearing sector from the start], in bearing order
+      if (keep) fronts.push({ t: t0 + (s + 1) * dt, pts: front.map(function (n) { return [n.lat, n.lon, n.k]; }) });
     }
     if (!best) return { ok: false, reason: "not reached in " + maxH + " h", steps: steps };
     var path = [], n = best.node;

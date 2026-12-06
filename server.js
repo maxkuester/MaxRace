@@ -137,6 +137,8 @@ function startServer(opts) {
     // the tactician's own voice (scripts/voicepack-gen.py): the player and its clips, when they are on this computer
     if (p === "/voicepack.js") return sendFile(res, path.join(o.root, "voicepack.js"));
     if (p === "/coast-liguria.js") return sendFile(res, path.join(o.root, "coast-liguria.js"));
+    if (p === "/depth-liguria.js") return sendFile(res, path.join(o.root, "depth-liguria.js"));
+    if (p === "/hazards-liguria.js") return sendFile(res, path.join(o.root, "hazards-liguria.js"));
     if (p.startsWith("/voicepack/")) {
       const f = path.normalize(path.join(o.root, p));
       if (!f.startsWith(path.join(o.root, "voicepack") + path.sep)) return json(res, { ok: false, error: "not found" }, 404);

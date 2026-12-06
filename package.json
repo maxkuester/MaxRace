@@ -44,6 +44,8 @@
       "speedcal.js",
       "voicepack.js",
       "coast-liguria.js",
+      "depth-liguria.js",
+      "hazards-liguria.js",
       "voicepack/**/*",
       "scripts/target-tack.js",
       "vendor/**",

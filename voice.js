@@ -688,6 +688,22 @@
     if (t <= 60) { if (now - lay.near >= 20000) { lay.near = now; lay.next = now + 120000; say("Occhio alla layline: " + secs(t) + ".", { flush: true }); } return; }
     if (now >= lay.next) { lay.next = now + 120000; say("Layline tra " + (t > 300 ? Math.round(t / 60) + " minuti" : secs(Math.round(t / 10) * 10)) + ", " + metres(x.d * 1852) + "."); }
   }
+  // shallow water or a charted hazard on our course in the next 300 m: warn, again every 45 s while it is there
+  var shLast = 0;
+  function shallowWatch() {
+    var m = M(); if (!m.depthAt) return; var S = m.own();
+    if (!fin(S.lat) || !(S.sog > 1.5) || !fin(S.cog) || Date.now() - shLast < 45000) return;
+    var k = 111120 * Math.cos(S.lat * D2R), need = m.minDepth();
+    for (var dd = 20; dd <= 300; dd += 20) {
+      var la = S.lat + Math.cos(S.cog * D2R) * dd / 111120, lo = S.lon + Math.sin(S.cog * D2R) * dd / k;
+      var z = m.depthAt(la, lo), hz = m.hazardNear(la, lo, 0);
+      if (hz || (z != null && z < need)) {
+        shLast = Date.now();
+        var what = hz ? ({ r: "scoglio", f: "secca", w: "relitto", o: "ostruzione" }[hz.h[2]] || "pericolo") : z < 0 ? "terra" : "fondale basso, " + (z < 1.5 ? "meno di 2 metri" : Math.round(z) + " metri");
+        say("Attenzione: " + what + " a " + metres(dd) + " sulla rotta.", { flush: true }); return;
+      }
+    }
+  }
   // closed area (race notice / ordinance): warn under 200 m, again every minute while close
   var areaLast = 0;
   function areaWatch() {
@@ -695,7 +711,7 @@
     areaLast = Date.now();
     say(a.inside ? "Attenzione: sei dentro la zona vietata!" : "Attenzione: zona vietata a " + metres(a.dist) + ".", { flush: true });
   }
-  setInterval(function () { try { shiftWatch(); twdTackWatch(); areaWatch(); } catch (e) {} }, 5000);
+  setInterval(function () { try { shiftWatch(); twdTackWatch(); areaWatch(); shallowWatch(); } catch (e) {} }, 5000);
   setInterval(function () { try { tackWatch(); } catch (e) {} }, 2000);
   setInterval(function () { try { layWatch(); } catch (e) {} }, 1000);
   setInterval(function () { try { countdownWatch(); goWatch(); } catch (e) {} }, 250);

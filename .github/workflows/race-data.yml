@@ -1,0 +1,56 @@
+# Race data for the MaxRace apps, every hour: the latest complete wind forecast runs cut to the race area, and the documents of
+# the events' official notice boards. The code comes from the development branch; the result replaces the race-data branch
+# (one commit only, so the repository does not grow). The apps read it from raw.githubusercontent.com/<repo>/race-data/.
+name: Race data
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: race-data
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: MaxRace code
+        uses: actions/checkout@v4
+        with:
+          ref: feat/targets-map
+          path: app
+
+      - name: Current race data
+        uses: actions/checkout@v4
+        with:
+          ref: race-data
+          path: data
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Wind (AROME)
+        continue-on-error: true
+        run: node --max-old-space-size=4096 app/scripts/fetch-wind.js --out=data/wind --models=arome
+
+      - name: Race documents
+        continue-on-error: true
+        run: node app/scripts/fetch-racedocs.js --out=data/docs
+
+      - name: Publish
+        working-directory: data
+        run: |
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing new."; exit 0; fi
+          git config user.name "MaxRace data bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" -m "Race data $(date -u +%FT%H:%MZ)")
+          git push -f origin "$commit:refs/heads/race-data"

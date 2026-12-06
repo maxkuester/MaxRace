@@ -442,11 +442,11 @@
   // The manoeuvres are measured by the page (calib.js); this says what to do and reads the results.
   function twdNow(sec) { var m = M(); return m.twdMean ? m.twdMean(sec) : NaN; }
   function upwind(S) { return fin(S.twa) && Math.abs(S.twa) >= 25 && Math.abs(S.twa) <= 60; }
-  function calibrate() {
+  function calibrate(onDone) {
     var m = M(); if (!m || !m.calOn) return;
     if (st.cal) { calEnd("Calibrazione interrotta."); return; }
     if (!st.calHooked) { m.calOn(function (x) { if (st.cal && st.cal.onMan) st.cal.onMan(x); }); st.calHooked = true; }
-    var c = st.cal = { step: 0, since: 0, t0: Date.now(), res: {}, onMan: null };
+    var c = st.cal = { kind: "manoeuvres", step: 0, since: 0, t0: Date.now(), res: {}, onMan: null, onDone: onDone };
     var steps = [
       { say: "Calibrazione. Bolina per trenta secondi.", wait: function (S) { return upwind(S); }, hold: 30,
         done: function (S) { c.res.twd1 = twdNow(25); c.res.side1 = S.twa > 0 ? "dritta" : "sinistra"; } },
@@ -495,19 +495,22 @@
     clearInterval(c.tick); c.done = true;
     var txt = parts.join(", ") || "non ho misurato abbastanza";
     say("Calibrazione finita. " + txt.charAt(0).toUpperCase() + txt.slice(1) + ". Di' applica calibrazione per usarla in partenza.");
-    st.calAsk = Date.now(); st.cal = null; state();
+    var rec = { twd_tack_diff: fin(r.twd1) && fin(r.twd2) ? Math.round(wrap180(r.twd2 - r.twd1) * (r.side1 === "dritta" ? -1 : 1)) : null, turn_rate: fin(s.luffRate || s.rate) ? (fin(s.luffRate) ? s.luffRate : s.rate) : null, tack_loss_s: fin(s.tackLoss) ? s.tackLoss : null, luff_loss_s: fin(s.luffLoss) ? s.luffLoss : null };
+    if (M().calRecord) M().calRecord("manoeuvres", rec);
+    st.calAsk = Date.now(); var cb = c.onDone; st.cal = null; state(); if (cb) cb(rec);
   }
   // guided speed and compass calibration: steady on one course, then the opposite one, twice. The page pairs the runs (speedcal.js).
-  function speedCalibrate() {
+  function speedCalibrate(onDone) {
     var m = M(); if (!m || !m.speedCal) return;
     if (st.cal) { calEnd("Calibrazione interrotta."); return; }
-    var c = st.cal = { step: 0, since: 0, t0: Date.now(), ref: NaN, started: Date.now() }, HOLD = 45;
+    var c = st.cal = { kind: "speed", hold: 45, step: 0, since: 0, t0: Date.now(), ref: NaN, started: Date.now() }, HOLD = 45;
     var steps = [
       { say: "Calibrazione velocità. Tieni una rotta costante per quarantacinque secondi.", rel: 0 },
       { say: "Ora la rotta opposta: gira di centottanta gradi e tieni costante quarantacinque secondi.", rel: 180 },
       { say: "Di nuovo la prima rotta, quarantacinque secondi.", rel: 0 },
       { say: "E ancora la rotta opposta, quarantacinque secondi.", rel: 180 }
     ];
+    c.steps = steps;
     function say1() { c.since = 0; c.ref = NaN; c.started = Date.now(); say(steps[c.step].say, { flush: true }); }
     function finish() {
       clearInterval(c.tick);
@@ -517,7 +520,9 @@
         if (!s || !(s.n >= 1)) say("Calibrazione finita, ma non ho trovato coppie di rotte opposte. Riprova tenendo la rotta più costante.");
         else say("Fattore velocità " + f2(s.factor) + ", bussola " + (s.offset > 0 ? "più " : "meno ") + f2(Math.abs(s.offset)) + " gradi, da " + s.n + (s.n === 1 ? " coppia" : " coppie") + ". " +
           (s.ok ? "Risultato buono. Di' applica velocità per usarlo." : "Non è ancora abbastanza sicuro: non lo applico."));
-        st.cal = null; state();
+        var rec = s ? { factor: s.factor, compass_offset: s.offset, pairs: s.n, spread: s.spread, current_kn: s.current, usable: !!s.ok } : { pairs: 0, usable: false };
+        if (M().calRecord) M().calRecord("speed", rec);
+        st.cal = null; state(); if (onDone) onDone(rec);
       }, 12000);
     }
     c.tick = setInterval(function () {
@@ -682,6 +687,7 @@
     var now = Date.now();
     if (!x || !(x.spd > 0.5)) { lay.hit = false; return; }
     var t = x.d / x.spd * 3600, key = nm;
+    if (t > 1800 || st.cal) { lay.key = ""; return; }                         // only the last half hour, and not during a calibration
     if (key !== lay.key) { lay.key = key; lay.next = now + 15000; lay.hit = false; }   // new tack: first call after 15 s
     if (t <= 8) { if (!lay.hit) { lay.hit = true; say("Layline! Puoi virare.", { flush: true }); } return; }
     lay.hit = false;
@@ -722,7 +728,7 @@
   function wakeOn(on) { var m = M(); if (m && m.native) m.nat({ cmd: "wake", on: !!on }); }
 
   window.MRVoice = {
-    listen: listen, say: say, answer: answer, markCmd: markCmd, askClaude: askClaude, snapshot: snapshot, goWatch: goWatch, goInfo: goInfo, tackAsk: tackAsk, tackWatch: tackWatch, calibrate: calibrate, cfg: cfg, st: st, stemOn: stemOn, llmSetKey: llmSetKey, llmHasKey: function () { return !!llmKey(); }, llmGetKey: llmKey, latency: latency,
+    listen: listen, say: say, answer: answer, markCmd: markCmd, askClaude: askClaude, snapshot: snapshot, goWatch: goWatch, goInfo: goInfo, tackAsk: tackAsk, tackWatch: tackWatch, calibrate: calibrate, speedCalibrate: speedCalibrate, speedApply: speedApplyV, calApply: calApplyV, cfg: cfg, st: st, stemOn: stemOn, llmSetKey: llmSetKey, llmHasKey: function () { return !!llmKey(); }, llmGetKey: llmKey, latency: latency,
     set: function (k, v) { cfg[k] = v; save(k, v); if (k === "stem") stemOn(v); if (k === "wake") wakeOn(v); },
     init: function () { if (cfg.stem) stemOn(true); if (cfg.wake) wakeOn(true); if (window.MRVoicePack) window.MRVoicePack.load("voicepack/").then(function (j) { if (st.onPack) st.onPack(j); }).catch(function () { if (st.onPack) st.onPack(null); }); }
   };

@@ -23,6 +23,8 @@
       "Regole: i numeri vengono SOLO dagli strumenti o dai documenti letti: citali con la fonte (modello, documento). Non inventare coordinate: le boe le proponi con propose_course solo con coordinate scritte nei documenti o date dall'utente, e aspetti la sua conferma.",
       "Se un'informazione manca o è incerta dillo e chiedi. Le decisioni tattiche restano dell'utente: tu dai il consiglio con il motivo.",
       "Chiama get_context all'inizio di ogni conversazione per sapere ora, barca, evento e cosa è già caricato.",
+      "Taratura: guarda calibration; se oggi non è stata fatta, c'è vento (almeno 5 nodi) e mancano almeno 25 minuti alla partenza, proponi la routine di calibrazione (circa 15 minuti) e avviala con start_calibration solo se l'utente dice sì.",
+      "Storico: con area_history guarda i giorni passati su questo campo di regata e di' quale modello ha funzionato meglio qui, se ci sono dati.",
     ].join(" ");
   };
   var LABEL = { get_context: "leggo lo stato di MaxRace", set_event: "imposto l'evento", load_weather: "scarico i modelli meteo e la corrente", weather_outlook: "confronto le previsioni dei modelli",

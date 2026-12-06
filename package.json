@@ -46,6 +46,7 @@
       "coast-liguria.js",
       "wx.js",
       "chat.js",
+      "calroutine.js",
       "depth-liguria.js",
       "hazards-liguria.js",
       "voicepack/**/*",

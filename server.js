@@ -139,6 +139,7 @@ function startServer(opts) {
     if (p === "/coast-liguria.js") return sendFile(res, path.join(o.root, "coast-liguria.js"));
     if (p === "/wx.js") return sendFile(res, path.join(o.root, "wx.js"));
     if (p === "/chat.js") return sendFile(res, path.join(o.root, "chat.js"));
+    if (p === "/calroutine.js") return sendFile(res, path.join(o.root, "calroutine.js"));
     if (p === "/depth-liguria.js") return sendFile(res, path.join(o.root, "depth-liguria.js"));
     if (p === "/hazards-liguria.js") return sendFile(res, path.join(o.root, "hazards-liguria.js"));
     if (p.startsWith("/voicepack/")) {

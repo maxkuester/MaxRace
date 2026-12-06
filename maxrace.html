@@ -952,7 +952,9 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
       <h3>Speed and compass</h3>
       <p>Sail a steady stretch (at least 40 s, same heading), then the opposite course, once or twice. MaxRace pairs the reciprocal runs: the current cancels out in the pair, so it can tell if the log reads high or low and how far the compass is from the track. Apply only when it says usable (two pairs or more, little spread). Corrections are kept with the boat and applied to boat speed and heading as they come in.</p>
       <div class="msg" id="spOut">Nothing measured yet.</div>
-      <div class="row"><button class="btn" id="spApply">Apply correction</button><button class="btn" id="spReset">Reset to 1.000 / 0°</button></div>
+      <div class="row"><button class="btn primary" id="calRoutine">Calibration routine</button><button class="btn" id="spApply">Apply correction</button><button class="btn" id="spReset">Reset to 1.000 / 0°</button></div>
+      <p style="margin:10px 0 4px;color:var(--muted)">Calibration history of this boat</p>
+      <div id="calHist" class="msg">No calibration yet.</div>
     </div>
 
     <div>
@@ -2397,7 +2399,7 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // for the voice (voice.js): what it reads out
   tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2785,12 +2787,12 @@ function chatTools(){
           start_line:line&&line.pin&&line.boat?{pin:line.pin,committee:line.boat}:null};
       }},
     set_event:{description:"Imposta (o aggiorna) l'evento in cui l'utente regata: nome, località, coordinate del campo di regata (centro), date, raggio dell'area in miglia (default 15) e indirizzo dell'albo ufficiale se lo conosci. Diventa l'evento attivo: meteo e rotte usano la sua area.",
-      input_schema:obj({name:{type:"string"},place:{type:"string"},lat:{type:"number"},lon:{type:"number"},start_date:{type:"string",description:"YYYY-MM-DD"},end_date:{type:"string",description:"YYYY-MM-DD"},radius_nm:{type:"number"},notice_board_url:{type:"string"},notes:{type:"string"}},["name","place","lat","lon","start_date","end_date"]),
+      input_schema:obj({name:{type:"string"},place:{type:"string"},lat:{type:"number"},lon:{type:"number"},start_date:{type:"string",description:"YYYY-MM-DD"},end_date:{type:"string",description:"YYYY-MM-DD"},radius_nm:{type:"number"},notice_board_url:{type:"string"},notes:{type:"string"},first_warning_local:{type:"string",description:"ora locale del primo segnale di avviso, HH:MM, dai documenti"}},["name","place","lat","lon","start_date","end_date"]),
       run:function(i){
         if(!(Math.abs(i.lat)<=90&&Math.abs(i.lon)<=180))throw new Error("coordinate non valide");
         var id=(i.name+" "+i.start_date).toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,60),e=events.filter(function(x){return x.id===id;})[0];
         if(!e){e={id:id};events.push(e);}
-        ["name","place","lat","lon","start_date","end_date","radius_nm","notice_board_url","notes"].forEach(function(k){if(i[k]!=null)e[k]=i[k];});
+        ["name","place","lat","lon","start_date","end_date","radius_nm","notice_board_url","notes","first_warning_local"].forEach(function(k){if(i[k]!=null)e[k]=i[k];});
         e.radius_nm=e.radius_nm||15;save("events",events);activeEv=id;save("activeEvent",id);
         return {ok:true,event:e,area:evBox(e)};
       }},
@@ -2813,6 +2815,13 @@ function chatTools(){
         sequence:{type:"array",items:{type:"string"},description:"nomi delle boe nell'ordine del percorso"},
         start_line:obj({pin:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),committee:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),source:{type:"string"}},["pin","committee","source"])}),
       run:function(i){pendingCourse=i;if(window.MRChat)MRChat.showCourse(i);return {status:"mostrato all'utente: aspetta la sua conferma (arriverà come messaggio)"};}},
+    calibration:{description:"Le tarature di questa barca: lo storico (velocità/bussola e manovre, con data, vento e se erano utilizzabili) e le correzioni in uso; quanto manca alla partenza. Per decidere se proporre la routine di calibrazione.",
+      input_schema:obj({}),run:function(){return {history:calHist.slice(-10).map(function(c){return {when:localT(c.t),type:c.type,tws_kn:c.tws,result:c.result};}),in_use:{speed_factor:corr.k,compass_offset_deg:corr.off},
+        minutes_to_start:window.MRCalRoutine&&isFinite(MRCalRoutine.minutesToStart())?Math.round(MRCalRoutine.minutesToStart()):null,wind_now_kn:fin(S.tws)?+S.tws.toFixed(1):null};}},
+    start_calibration:{description:"Avvia la routine guidata di calibrazione a bordo (velocità e bussola, poi manovre; circa 15 minuti). Usala solo dopo che l'utente ha detto di sì.",
+      input_schema:obj({part:{type:"string",enum:["all","speed","manoeuvres"]}}),run:function(i){if(!window.MRCalRoutine)throw new Error("routine non disponibile");if(window.MRChat)MRChat.hide();MRCalRoutine.start(i.part||"all");return {started:i.part||"all"};}},
+    area_history:{description:"I giorni passati su questo campo di regata registrati da MaxRace: vento misurato (intervallo) e, per ogni modello meteo, l'errore medio di direzione e la differenza media di intensità rispetto al misurato. Per dire quale modello ha funzionato meglio qui.",
+      input_schema:obj({lat:{type:"number"},lon:{type:"number"},radius_nm:{type:"number"}}),run:function(i){var ev=evActive(),la=fin(i.lat)?i.lat:ev?ev.lat:S.lat,lo=fin(i.lon)?i.lon:ev?ev.lon:S.lon;if(!fin(la))throw new Error("nessun punto: evento o GPS");return areaHistory(la,lo,i.radius_nm||10).then(function(d){return {point:{lat:la,lon:lo},days:d};});}},
     route_scenarios:{description:"Calcola la rotta più veloce con ciascun modello meteo caricato (con polare della barca, costo virate, corrente, fondali e zone vietate) da un punto di partenza a una boa: tempo, miglia, virate, primo bordo e lato rispetto alla rotta diretta. Per confrontare gli scenari.",
       input_schema:obj({to_mark:{type:"string",description:"nome della boa; default la boa attiva"},from:{type:"string",enum:["boat","start_line"],description:"default: la barca se c'è il GPS, altrimenti il centro della linea"},start_time:{type:"string",description:"ISO; default adesso"}}),
       run:function(i){
@@ -2832,6 +2841,48 @@ function chatTools(){
             first_heading_deg:Math.round(h1),first_leg_side:Math.abs(side)<5?"diretta":side<0?"sinistra della rotta diretta":"destra della rotta diretta",first_tack_after_min:firstTack,wind_at_start:w0?{from_deg:Math.round(w0.twd_deg),kn:+w0.tws_kn.toFixed(1)}:null});});
         return {from:{lat:+st.lat.toFixed(4),lon:+st.lon.toFixed(4)},to:mk.name,rhumb_deg:Math.round(bd.b),current:!!wx.current,scenarios:out};}},
   };
+}
+// ---------- calibration history (per boat) and the day's log (per race area) ----------
+var calHist=load("calhist",[]);
+function calRecord(type,res){
+  var ev=evActive();calHist.push({t:Date.now(),type:type,boat:boatName||null,event:ev?ev.id:null,lat:fin(S.lat)?+S.lat.toFixed(4):null,lon:fin(S.lon)?+S.lon.toFixed(4):null,tws:fin(S.tws)?+S.tws.toFixed(1):null,result:res});
+  if(calHist.length>200)calHist=calHist.slice(-200);save("calhist",calHist);renderCalHist();
+}
+function renderCalHist(){
+  var e=$("calHist");if(!e)return;if(!calHist.length){e.textContent="No calibration yet.";return;}
+  e.innerHTML=calHist.slice(-8).reverse().map(function(c){var r=c.result||{},d=new Date(c.t).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+    return "<div>"+esc(d)+" · "+(c.type==="speed"?"speed ×"+(fin(r.factor)?r.factor.toFixed(3):"--")+", compass "+(fin(r.compass_offset)?(r.compass_offset>0?"+":"")+r.compass_offset.toFixed(1)+"°":"--")+" ("+(r.pairs||0)+" pairs"+(r.usable?", usable":"")+")":
+      "turn "+(fin(r.turn_rate)?r.turn_rate.toFixed(1):"--")+"°/s, tack "+(fin(r.tack_loss_s)?r.tack_loss_s.toFixed(1):"--")+" s, luff "+(fin(r.luff_loss_s)?r.luff_loss_s.toFixed(1):"--")+" s")+(fin(c.tws)?" · "+c.tws+" kn":"")+"</div>";}).join("");
+}
+// the day's log: every 10 minutes what the instruments measured and what each loaded model said for that place and time,
+// kept on this device by day ("diary:YYYY-MM-DD"). Back on the same water, it tells which model was right there.
+function diaryTick(){
+  if(source==="sim"||!fin(S.lat)||!fin(S.tws))return;
+  var t=Date.now(),day=new Date(t).toISOString().slice(0,10),ev=evActive(),twd=twdMean(600),models={};
+  if(wx)Object.keys(wx.models).forEach(function(m){var s=MRGrib.sample(wx.models[m],S.lat,S.lon,t);if(s)models[m]={twd:Math.round(s.twd_deg),tws:+s.tws_kn.toFixed(1)};});
+  var cur=wx&&wx.current?MRGrib.sample(wx.current,S.lat,S.lon,t):null;
+  var e={t:t,lat:+S.lat.toFixed(4),lon:+S.lon.toFixed(4),event:ev?ev.id:null,boat:boatName||null,twd:fin(twd)?Math.round(twd):fin(S.twd)?Math.round(S.twd):null,tws:+S.tws.toFixed(1),
+    sog:fin(S.sog)?+S.sog.toFixed(1):null,bsp:fin(S.bsp)?+S.bsp.toFixed(1):null,from_gps:{hdg:hdgFromCog,bsp:bspFromSog},models:models,
+    current:cur?{toward:Math.round(wrap360(Math.atan2(cur.u,cur.v)*R2D)),kn:+(Math.hypot(cur.u,cur.v)*KN).toFixed(2)}:null};
+  idb("readwrite",function(st){var g=st.get("diary:"+day);g.onsuccess=function(){var a=g.result||[];a.push(e);st.put(a,"diary:"+day);};return g;}).catch(function(){});
+}
+setInterval(diaryTick,600000);
+// past days within radius_nm of a point: measured wind and, per model, the mean error against it
+function areaHistory(lat,lon,radiusNm){
+  return idb("readonly",function(st){return st.getAllKeys();}).then(function(keys){
+    keys=(keys||[]).filter(function(k){return /^diary:/.test(k);});
+    return Promise.all(keys.map(function(k){return idb("readonly",function(st){return st.get(k);}).then(function(a){return {day:k.slice(6),items:a||[]};});}));
+  }).then(function(days){
+    var R=radiusNm||10;
+    return days.map(function(d){
+      var it=d.items.filter(function(e){return bearDist(lat,lon,e.lat,e.lon).d<=R&&fin(e.twd)&&fin(e.tws);});if(!it.length)return null;
+      var err={};it.forEach(function(e){Object.keys(e.models||{}).forEach(function(m){var x=e.models[m],o=err[m]||(err[m]={n:0,dir:0,spd:0});o.n++;o.dir+=Math.abs(wrap180(x.twd-e.twd));o.spd+=x.tws-e.tws;});});
+      Object.keys(err).forEach(function(m){var o=err[m];err[m]={samples:o.n,mean_dir_error_deg:Math.round(o.dir/o.n),mean_speed_bias_kn:+(o.spd/o.n).toFixed(1)};});
+      var tw=it.map(function(e){return e.tws;});
+      return {day:d.day,samples:it.length,events:Array.from(new Set(it.map(function(e){return e.event;}).filter(Boolean))),tws_min:Math.min.apply(null,tw),tws_max:Math.max.apply(null,tw),
+        twd_first:it[0].twd,twd_last:it[it.length-1].twd,models:err};
+    }).filter(Boolean);
+  });
 }
 function chatApplyCourse(ok){
   var c=pendingCourse;pendingCourse=null;if(!c||!ok)return null;var added=[];
@@ -2948,6 +2999,7 @@ function drawRoute(ctx,col,d,sc,nm){
 }
 function routeOn(on){routeShow=on;$("routeBtn").setAttribute("aria-pressed",on);clearInterval(routeTimer);if(on){routeCompute();routeTimer=setInterval(function(){if(routeShow){routeCompute();drawMap();}},120000);}drawMap();}
 $("routeBtn").onclick=function(){routeOn(!routeShow);};
+$("calRoutine").onclick=function(){var d=this.closest("dialog");if(d&&d.open)d.close();if(window.MRCalRoutine)MRCalRoutine.start("all");};renderCalHist();
 $("rtDraft").value=hull.draft;$("rtMargin").value=hull.margin;
 $("rtDraft").onchange=$("rtMargin").onchange=function(){var a=parseFloat($("rtDraft").value),b=parseFloat($("rtMargin").value);if(fin(a)&&a>0)hull.draft=a;if(fin(b)&&b>=0)hull.margin=b;save("hull",hull);if(routeShow)routeCompute();if(view==="map"||view==="both")drawMap();};
 $("rtEns").onclick=function(){
@@ -4441,7 +4493,7 @@ setPolar(P);
 
 /* ---------- boat profiles ---------- */
 var profiles=null,activeId=null,applying=false;
-var PKEYS=["polar","manv","bow","nmea","skurl","src","boat","calib","corr","hull"];
+var PKEYS=["polar","manv","bow","nmea","skurl","src","boat","calib","corr","hull","calhist"];
 function newId(){return "b"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
 function saveProfiles(){try{localStorage.setItem(SP+"profiles",JSON.stringify(profiles));localStorage.setItem(SP+"profile",JSON.stringify(activeId));}catch(e){}syncPush();}
 function activeProf(){if(!profiles)return null;for(var i=0;i<profiles.length;i++)if(profiles[i].id===activeId)return profiles[i];return null;}
@@ -4487,7 +4539,7 @@ function applyProfile(id,quiet){
   setPolar(d.polar||makeDemo());
   manv=d.manv?JSON.parse(JSON.stringify(d.manv)):{rate:8,tack:6,luff:2};
   calib=d.calib?JSON.parse(JSON.stringify(d.calib)):{mans:[],beats:[]};calSeen={};corr=d.corr?JSON.parse(JSON.stringify(d.corr)):{k:1,off:0};plState=null;renderCalib();
-  bowOff=d.bow||0;boatName=d.boat||p.name;hull=d.hull?JSON.parse(JSON.stringify(d.hull)):{draft:2,margin:1.5};if($("rtDraft")){$("rtDraft").value=hull.draft;$("rtMargin").value=hull.margin;}
+  bowOff=d.bow||0;boatName=d.boat||p.name;calHist=d.calhist?JSON.parse(JSON.stringify(d.calhist)):[];renderCalHist();hull=d.hull?JSON.parse(JSON.stringify(d.hull)):{draft:2,margin:1.5};if($("rtDraft")){$("rtDraft").value=hull.draft;$("rtMargin").value=hull.margin;}
   var nm=d.nmea||{};$("nmProto").value=nm.proto||"tcp";$("nmHost").value=nm.host||"";$("nmPort").value=nm.port||"";$("skUrl").value=d.skurl||"";
   $("mRate").value=manv.rate;$("mTack").value=manv.tack;$("mLuff").value=manv.luff;$("bowIn").value=bowOff;$("boatIn").value=boatName;
   $("polarIn").value=d.polar?polarToText(d.polar):"";
@@ -4881,6 +4933,7 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
 <script src="llm.js"></script>
 <script src="voice.js"></script>
 <script src="chat.js"></script>
+<script src="calroutine.js"></script>
 <script>
 // voice settings and the mic button state (voice.js)
 (function(){

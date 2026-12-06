@@ -2397,7 +2397,7 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // for the voice (voice.js): what it reads out
   tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2754,6 +2754,93 @@ function rdBoard(){
 setTimeout(function(){autoWind(false);rdBoard();},5000);
 setInterval(function(){autoWind(false);rdBoard();},1800000);
 window.addEventListener("online",function(){autoWind(false);rdBoard();});
+/* ---------- events (where and when we race) and their weather: every model Open-Meteo has there, plus the current ---------- */
+var events=load("events",[]),activeEv=load("activeEvent",null),wx=null,wxSel=load("wxSel","best");
+var WX_ORDER=["arome","icon_d2","icon_2i","ukmo","icon_eu","ecmwf","gfs"];
+function evActive(){return events.filter(function(e){return e.id===activeEv;})[0]||null;}
+function evBox(e){var r=(e.radius_nm||15)/60,k=Math.cos(e.lat*D2R);return {s:e.lat-r,n:e.lat+r,w:e.lon-r/k,e:e.lon+r/k};}
+function wxBest(){if(!wx)return null;if(wxSel!=="best"&&wx.models[wxSel])return wxSel;return WX_ORDER.filter(function(m){return wx.models[m];})[0]||null;}
+function wxUse(m){if(!wx||!wx.models[m])return false;gribWind=wx.models[m];gribName=wx.models[m].label+" (Open-Meteo)";gribT=null;gribUi();if(routeShow)setTimeout(function(){routeCompute();drawMap();},0);return true;}
+function wxLoad(box,hours){
+  if(!window.MRWx)return Promise.reject(new Error("weather module not loaded"));
+  return MRWx.load({box:box,hours:hours||72}).then(function(o){wx=o;wx.box=box;var b=wxBest();if(b)wxUse(b);return o;});
+}
+function wxCurrentAt(t,la,lo){if(!wx||!wx.current)return null;var c=MRGrib.sample(wx.current,la,lo,t);return c?{u:c.u,v:c.v}:null;}
+function localT(t){var d=new Date(t);return d.toLocaleDateString("it-IT",{weekday:"short",day:"numeric"})+" "+d.toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"});}
+// the tools the conversation (chat.js) can use; they read and change the app as the tactician would, marks only after a yes
+var pendingCourse=null;
+function chatTools(){
+  var obj=function(p,req){return {type:"object",properties:p,required:req||[],additionalProperties:false};};
+  return {
+    get_context:{description:"Lo stato di MaxRace adesso: data e ora (locale e UTC), barca (nome, polare, pescaggio), posizione GPS e velocità se ci sono, evento attivo (dove e quando), eventi salvati, meteo caricato (modelli e periodo, corrente), boe, sequenza e linea di partenza. Chiamalo per primo.",
+      input_schema:obj({}),run:function(){
+        var ev=evActive(),now=Date.now();
+        return {now_local:new Date(now).toLocaleString("it-IT"),now_utc:new Date(now).toISOString(),
+          boat:{name:boatName||null,polar:P.name||null,draft_m:hull.draft,margin_m:hull.margin},
+          position:fin(S.lat)?{lat:+S.lat.toFixed(5),lon:+S.lon.toFixed(5),sog_kn:fin(S.sog)?+S.sog.toFixed(1):null}:null,
+          active_event:ev,saved_events:events.map(function(e){return {id:e.id,name:e.name,place:e.place,start_date:e.start_date,end_date:e.end_date};}),
+          weather:wx?{area:wx.box,models:Object.keys(wx.models).map(function(m){var f=wx.models[m];return {id:m,label:f.label,from:localT(f.times[0]),to:localT(f.times[f.times.length-1])};}),missing:wx.missing,current:!!wx.current,in_use:wxBest(),loaded:localT(wx.made)}:null,
+          marks:course.marks.map(function(m){return {name:m.name,lat:+m.lat.toFixed(5),lon:+m.lon.toFixed(5)};}),
+          sequence:course.seq.map(function(l){var m=markById(l.id);return m?m.name:null;}).filter(Boolean),active_mark:activeMark()?activeMark().name:null,
+          start_line:line&&line.pin&&line.boat?{pin:line.pin,committee:line.boat}:null};
+      }},
+    set_event:{description:"Imposta (o aggiorna) l'evento in cui l'utente regata: nome, località, coordinate del campo di regata (centro), date, raggio dell'area in miglia (default 15) e indirizzo dell'albo ufficiale se lo conosci. Diventa l'evento attivo: meteo e rotte usano la sua area.",
+      input_schema:obj({name:{type:"string"},place:{type:"string"},lat:{type:"number"},lon:{type:"number"},start_date:{type:"string",description:"YYYY-MM-DD"},end_date:{type:"string",description:"YYYY-MM-DD"},radius_nm:{type:"number"},notice_board_url:{type:"string"},notes:{type:"string"}},["name","place","lat","lon","start_date","end_date"]),
+      run:function(i){
+        if(!(Math.abs(i.lat)<=90&&Math.abs(i.lon)<=180))throw new Error("coordinate non valide");
+        var id=(i.name+" "+i.start_date).toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,60),e=events.filter(function(x){return x.id===id;})[0];
+        if(!e){e={id:id};events.push(e);}
+        ["name","place","lat","lon","start_date","end_date","radius_nm","notice_board_url","notes"].forEach(function(k){if(i[k]!=null)e[k]=i[k];});
+        e.radius_nm=e.radius_nm||15;save("events",events);activeEv=id;save("activeEvent",id);
+        return {ok:true,event:e,area:evBox(e)};
+      }},
+    load_weather:{description:"Scarica il vento a 10 m di tutti i modelli disponibili nell'area dell'evento attivo (AROME, ICON-D2, ICON-2I, UKMO, ICON-EU, ECMWF, GFS: quelli che la coprono) e la corrente superficiale, per le prossime ore. Serve prima di weather_outlook e route_scenarios.",
+      input_schema:obj({hours:{type:"integer",description:"ore di previsione, default 72"}}),
+      run:function(i){var ev=evActive();if(!ev)throw new Error("nessun evento attivo: usa prima set_event");
+        return wxLoad(evBox(ev),i.hours||72).then(function(o){return {models:Object.keys(o.models).map(function(m){var f=o.models[m];return {id:m,label:f.label,from:localT(f.times[0]),to:localT(f.times[f.times.length-1])};}),not_covering_this_area:o.missing,current:!!o.current,grid_step_deg:+o.grid.di.toFixed(3),in_use:wxBest()};});}},
+    weather_outlook:{description:"Vento previsto da ciascun modello in un punto (default: centro dell'evento) ogni N ore: direzione da cui viene (gradi veri) e intensità in nodi, più la dispersione fra modelli e la corrente (direzione verso cui va, nodi). Orari locali.",
+      input_schema:obj({lat:{type:"number"},lon:{type:"number"},start:{type:"string",description:"ISO; default adesso"},hours:{type:"integer",description:"default 12"},every_h:{type:"integer",description:"default 2"}}),
+      run:function(i){if(!wx)throw new Error("meteo non caricato: usa load_weather");var ev=evActive(),la=fin(i.lat)?i.lat:ev?ev.lat:S.lat,lo=fin(i.lon)?i.lon:ev?ev.lon:S.lon;
+        var t0=i.start?Date.parse(i.start):Date.now(),H=i.hours||12,E=i.every_h||2,times=[];t0=Math.ceil(t0/3600000)*3600000;for(var h=0;h<=H;h+=E)times.push(t0+h*3600000);
+        var models={};Object.keys(wx.models).forEach(function(m){models[m]=times.map(function(t){var s=MRGrib.sample(wx.models[m],la,lo,t);return s?{time:localT(t),from_deg:Math.round(s.twd_deg),kn:+s.tws_kn.toFixed(1)}:{time:localT(t),from_deg:null,kn:null};});});
+        var spread=times.map(function(t,k){var d=[],w=[];Object.keys(models).forEach(function(m){var x=models[m][k];if(x.from_deg!=null){d.push(x.from_deg);w.push(x.kn);}});if(!d.length)return {time:localT(t)};
+          var mean=Math.atan2(d.reduce(function(a,x){return a+Math.sin(x*D2R);},0),d.reduce(function(a,x){return a+Math.cos(x*D2R);},0))*R2D,dev=Math.max.apply(null,d.map(function(x){return Math.abs(wrap180(x-mean));}));
+          return {time:localT(t),mean_from_deg:Math.round(wrap360(mean)),max_dev_deg:Math.round(dev),kn_min:Math.min.apply(null,w),kn_max:Math.max.apply(null,w)};});
+        var cur=wx.current?times.map(function(t){var c=MRGrib.sample(wx.current,la,lo,t);return c?{time:localT(t),toward_deg:Math.round(wrap360(Math.atan2(c.u,c.v)*R2D)),kn:+(Math.hypot(c.u,c.v)*1.943844).toFixed(2)}:null;}).filter(Boolean):null;
+        return {point:{lat:+(+la).toFixed(4),lon:+(+lo).toFixed(4)},models:models,spread:spread,current:cur};}},
+    propose_course:{description:"Propone all'utente boe e/o linea di partenza con le coordinate PRESE DAI DOCUMENTI DI REGATA o dette dall'utente (mai inventate). L'utente vede una scheda e conferma o rifiuta: non è applicato finché non conferma. Indica la fonte di ogni coordinata.",
+      input_schema:obj({marks:{type:"array",items:obj({name:{type:"string"},lat:{type:"number"},lon:{type:"number"},source:{type:"string"}},["name","lat","lon","source"])},
+        sequence:{type:"array",items:{type:"string"},description:"nomi delle boe nell'ordine del percorso"},
+        start_line:obj({pin:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),committee:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),source:{type:"string"}},["pin","committee","source"])}),
+      run:function(i){pendingCourse=i;if(window.MRChat)MRChat.showCourse(i);return {status:"mostrato all'utente: aspetta la sua conferma (arriverà come messaggio)"};}},
+    route_scenarios:{description:"Calcola la rotta più veloce con ciascun modello meteo caricato (con polare della barca, costo virate, corrente, fondali e zone vietate) da un punto di partenza a una boa: tempo, miglia, virate, primo bordo e lato rispetto alla rotta diretta. Per confrontare gli scenari.",
+      input_schema:obj({to_mark:{type:"string",description:"nome della boa; default la boa attiva"},from:{type:"string",enum:["boat","start_line"],description:"default: la barca se c'è il GPS, altrimenti il centro della linea"},start_time:{type:"string",description:"ISO; default adesso"}}),
+      run:function(i){
+        if(!wx)throw new Error("meteo non caricato: usa load_weather");
+        var mk=i.to_mark?course.marks.filter(function(m){return m.name.toLowerCase()===String(i.to_mark).toLowerCase();})[0]:activeMark();if(!mk)throw new Error("boa non trovata");
+        var st=null;if(i.from!=="start_line"&&fin(S.lat))st={lat:S.lat,lon:S.lon};else if(line&&line.pin&&line.boat)st={lat:(line.pin.lat+line.boat.lat)/2,lon:(line.pin.lon+line.boat.lon)/2};
+        if(!st)throw new Error("non so da dove partire: niente GPS e niente linea");
+        var t0=i.start_time?Date.parse(i.start_time):Date.now(),bd=bearDist(st.lat,st.lon,mk.lat,mk.lon),out=[];
+        Object.keys(wx.models).forEach(function(m){var f=wx.models[m];
+          var w0=MRGrib.sample(f,st.lat,st.lon,t0),tws=w0?w0.tws_kn:10;
+          var r=MRRouting.route({start:st,dest:{lat:mk.lat,lon:mk.lon},t0:t0,wind:function(t,la,lo){var s=MRGrib.sample(f,la,lo,t);return s?{tws_kn:s.tws_kn,twd_deg:s.twd_deg}:null;},polar:polarBsp,tackSec:tackCost(tws),
+            current:wx.current?wxCurrentAt:null,blocked:tooShallow,exclude:liveAreas().map(function(a){return a.pts;}),checkNm:0.05,stepMin:Math.max(1,Math.min(10,Math.round(bd.d*60/40/6))),headingStep:5,maxHours:Math.max(2,bd.d/2+4),arriveNm:Math.max(0.03,bd.d/100)});
+          if(!r.ok){out.push({model:m,label:f.label,ok:false,reason:r.reason});return;}
+          var p=r.path,firstTack=null;for(var k=2;k<p.length;k++)if(fin(p[k].twa)&&fin(p[k-1].twa)&&Math.sign(p[k].twa)!==Math.sign(p[k-1].twa)){firstTack=Math.round((p[k-1].t-t0)/60000);break;}
+          var h1=p.length>1?bearDist(p[0].lat,p[0].lon,p[1].lat,p[1].lon).b:bd.b,side=wrap180(h1-bd.b);
+          out.push({model:m,label:f.label,ok:true,arrival:localT(r.eta),minutes:Math.round(r.hours*60),sailed_nm:+r.sailedNm.toFixed(2),direct_nm:+r.directNm.toFixed(2),tacks:r.tacks,
+            first_heading_deg:Math.round(h1),first_leg_side:Math.abs(side)<5?"diretta":side<0?"sinistra della rotta diretta":"destra della rotta diretta",first_tack_after_min:firstTack,wind_at_start:w0?{from_deg:Math.round(w0.twd_deg),kn:+w0.tws_kn.toFixed(1)}:null});});
+        return {from:{lat:+st.lat.toFixed(4),lon:+st.lon.toFixed(4)},to:mk.name,rhumb_deg:Math.round(bd.b),current:!!wx.current,scenarios:out};}},
+  };
+}
+function chatApplyCourse(ok){
+  var c=pendingCourse;pendingCourse=null;if(!c||!ok)return null;var added=[];
+  (c.marks||[]).forEach(function(m){var ex=course.marks.filter(function(x){return x.name===String(m.name).toUpperCase().slice(0,20);})[0];if(ex){ex.lat=m.lat;ex.lon=m.lon;}else addMark(m.name,m.lat,m.lon,false);added.push(m.name);});
+  if(c.sequence&&c.sequence.length){course.seq=c.sequence.map(function(n){var m=course.marks.filter(function(x){return x.name===String(n).toUpperCase().slice(0,20);})[0];return m?{id:m.id,side:"P"}:null;}).filter(Boolean);course.idx=0;}
+  if(c.start_line){line={pin:{lat:c.start_line.pin.lat,lon:c.start_line.pin.lon},boat:{lat:c.start_line.committee.lat,lon:c.start_line.committee.lon}};lineDemo=false;save("line",line);}
+  saveCourse();renderCourse();applyCourse();if(view==="map"||view==="both")drawMap();
+  return {marks:added,sequence:c.sequence||null,start_line:!!c.start_line};
+}
 function gribInfo(){
   if(!gribWind)return null;var b=MRGrib.bounds(gribWind),n=gribWind.times.length;
   return {name:gribName,from:b.from,to:b.to,steps:n,stepH:n>1?(gribWind.times[1]-gribWind.times[0])/3600000:null,north:b.north,south:b.south,west:b.west,east:b.east};
@@ -2815,7 +2902,7 @@ function routeInputs(){
   if(!hasG&&!measured)return {err:"No wind: load a GRIB or wait for the instruments."};
   var wind=function(t,la,lo){var f=hasG?MRGrib.sample(gribWind,la,lo,t):null;if(f)return {tws_kn:f.tws_kn,twd_deg:f.twd_deg};return measured&&(!hasG||t-t0<600000)?{tws_kn:tws,twd_deg:twd}:null;};
   var stepMin=Math.max(1,Math.min(15,Math.round(bd.d/8*60/40)));
-  return {keepFronts:true,blocked:tooShallow,exclude:liveAreas().map(function(a){return a.pts;}),checkNm:0.05,start:{lat:S.lat,lon:S.lon},dest:{lat:mk.lat,lon:mk.lon},t0:t0,wind:wind,polar:polarBsp,tackSec:tackCost(tws),stepMin:stepMin,headingStep:5,maxHours:Math.max(2,Math.min(48,bd.d/2+4)),arriveNm:Math.max(0.03,Math.min(0.2,bd.d/100)),
+  return {current:wx&&wx.current?wxCurrentAt:null,keepFronts:true,blocked:tooShallow,exclude:liveAreas().map(function(a){return a.pts;}),checkNm:0.05,start:{lat:S.lat,lon:S.lon},dest:{lat:mk.lat,lon:mk.lon},t0:t0,wind:wind,polar:polarBsp,tackSec:tackCost(tws),stepMin:stepMin,headingStep:5,maxHours:Math.max(2,Math.min(48,bd.d/2+4)),arriveNm:Math.max(0.03,Math.min(0.2,bd.d/100)),
     src:hasG?"forecast (GRIB) with the measured wind for the first 10 min":"measured wind held constant",distNm:bd.d};
 }
 function routeCompute(){
@@ -4790,8 +4877,10 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
 <script src="depth-liguria.js"></script>
 <script src="hazards-liguria.js"></script>
 <script src="voicepack.js"></script>
+<script src="wx.js"></script>
 <script src="llm.js"></script>
 <script src="voice.js"></script>
+<script src="chat.js"></script>
 <script>
 // voice settings and the mic button state (voice.js)
 (function(){

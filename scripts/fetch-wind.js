@@ -7,7 +7,9 @@
 // Models (open data, free to reuse with attribution):
 //   arome  Meteo-France AROME 0.01 deg (about 1.3 km), runs every 3 h, up to 51 h. Licence Ouverte 2.0 (Etalab).
 //          The files on data.gouv.fr cover all of France (about 23 MB an hour); only the 10 m wind messages are read,
-//          with HTTP range requests, so a run costs about 6 MB of download instead of 1.2 GB.
+//          with HTTP range requests (about 7.5 MB an hour instead of 23).
+//   ecmwf  ECMWF IFS 0.25 deg open data, 00/06/12/18 UTC, to 144 h (90 h at 06/18), every 3 h. CC BY 4.0.
+//   gfs    NOAA GFS 0.25 deg, every 6 h, hourly to 48 h then 3-hourly to 120 h. Public domain.
 // Output in --out: wind-<model>.grb2 and wind-<model>.json {model, run, made, hours, box, source}. A run already
 // written is skipped unless --force.
 "use strict";
@@ -18,7 +20,7 @@ const G = require("../grib.js");
 const arg = (k, d) => { const a = process.argv.find((x) => x.startsWith("--" + k + "=")); return a ? a.split("=")[1] : d; };
 const OUT = path.resolve(arg("out", "wind"));
 const BOX = arg("box", "43.5,7.3,44.7,10.3").split(",").map(Number);   // south, west, north, east
-const MODELS = arg("models", "arome").split(",");
+const MODELS = arg("models", "arome,ecmwf,gfs").split(",");
 const FORCE = process.argv.includes("--force");
 const UA = { "User-Agent": "MaxRace-wind/1.0 (sailing race tool)" };
 
@@ -88,37 +90,91 @@ function cut(field) {
   return { ni, nj, la1: g.latN - j0 * g.dj, lo1: lonW + i0 * g.di, di: g.di, dj: g.dj, values: v };
 }
 
-// AROME runs every 3 h; the newest is published hour by hour, so take the newest run that is complete (at least 40 h,
-// counted on the server), else the one with the most hours. Files: <S3>/pnt/<run>/arome/001/SP1/arome__001__SP1__NNH__<run>.grib2
-const AROME_S3 = "https://meteofrance-pnt.s3.rbx.io.cloud.ovh.net/pnt/";
-const aromeUrl = (run, h) => AROME_S3 + run + "/arome/001/SP1/arome__001__SP1__" + String(h).padStart(2, "0") + "H__" + run + ".grib2";
 async function exists(url) { try { const r = await fetch(url, { method: "HEAD", headers: UA }); return r.ok; } catch (e) { return false; } }
-async function latestArome() {
-  const now = Date.now(), runs = [];
-  for (let k = 0; k < 9; k++) { const t = new Date(Math.floor(now / 10800000) * 10800000 - k * 10800000); runs.push(t.toISOString().replace(".000Z", "Z")); }
-  let best = null;
-  for (const run of runs) {
-    let n = 0; while (n < 60 && (await exists(aromeUrl(run, n)))) n++;
-    if (n && (!best || n > best.n)) best = { run, n };
-    if (n >= 40) break;
-  }
-  if (!best) throw new Error("no AROME 0.01 run found on the Meteo-France open data server");
-  const files = []; for (let h = 0; h < best.n; h++) files.push({ url: aromeUrl(best.run, h), h });
-  return { run: best.run, files };
-}
+const iso = (t) => new Date(t).toISOString().replace(".000Z", "Z");
+const ymd = (t) => new Date(t).toISOString().slice(0, 10).replace(/-/g, "");
+const hh = (t) => String(new Date(t).getUTCHours()).padStart(2, "0");
+function cycles(everyH, n) { const now = Date.now(), p = everyH * 3600000, out = []; for (let k = 0; k < n; k++) out.push(Math.floor(now / p) * p - k * p); return out; }
+
+// Each model: latest() -> {run, steps: [{h, msgs: () => Promise<Uint8Array[]> (the 10 m U and V messages)}]}
+const MODELS_DEF = {
+  // Meteo-France AROME 0.01: every 3 h, published hour by hour: the newest run with at least 40 h, else the longest
+  arome: {
+    source: "Meteo-France AROME 0.01 (data.gouv.fr), Licence Ouverte 2.0",
+    async latest() {
+      const S3 = "https://meteofrance-pnt.s3.rbx.io.cloud.ovh.net/pnt/";
+      const url = (run, h) => S3 + run + "/arome/001/SP1/arome__001__SP1__" + String(h).padStart(2, "0") + "H__" + run + ".grib2";
+      let best = null;
+      for (const t of cycles(3, 9)) {
+        const run = iso(t); let n = 0; while (n < 60 && (await exists(url(run, n)))) n++;
+        if (n && (!best || n > best.n)) best = { run, n };
+        if (n >= 40) break;
+      }
+      if (!best) throw new Error("no AROME 0.01 run found on the Meteo-France open data server");
+      const steps = []; for (let h = 0; h < best.n; h++) { const u = url(best.run, h); steps.push({ h, msgs: () => windMessages(u) }); }
+      return { run: best.run, steps };
+    },
+  },
+  // ECMWF IFS 0.25 open data: 00/12 UTC to 144 h (3-hourly), 06/18 UTC ("scda") to 90 h; byte ranges from the .index files
+  ecmwf: {
+    source: "ECMWF IFS 0.25 open data, CC BY 4.0",
+    async latest() {
+      const base = (t) => "https://data.ecmwf.int/forecasts/" + ymd(t) + "/" + hh(t) + "z/ifs/0p25/" + (hh(t) === "06" || hh(t) === "18" ? "scda" : "oper") + "/" + ymd(t) + hh(t) + "0000-";
+      const tail = (t) => "-" + (hh(t) === "06" || hh(t) === "18" ? "scda" : "oper") + "-fc";
+      for (const t of cycles(6, 6)) {
+        const last = hh(t) === "06" || hh(t) === "18" ? 90 : 144;
+        if (!(await exists(base(t) + last + "h" + tail(t) + ".index"))) continue;
+        const steps = [];
+        for (let h = 0; h <= last; h += 3) {
+          const f = base(t) + h + "h" + tail(t);
+          steps.push({ h, msgs: async () => {
+            const idx = new TextDecoder().decode((await get(f + ".index")).buf).trim().split("\n").map((l) => JSON.parse(l));
+            const want = idx.filter((x) => x.param === "10u" || x.param === "10v");
+            if (want.length !== 2) throw new Error("no 10 m wind in " + f);
+            return Promise.all(want.map(async (x) => (await get(f + ".grib2", [x._offset, x._offset + x._length - 1])).buf));
+          } });
+        }
+        return { run: iso(t), steps };
+      }
+      throw new Error("no complete ECMWF open data run found");
+    },
+  },
+  // NOAA GFS 0.25 (AWS open data bucket): every 6 h, hourly to 48 h then 3-hourly to 120 h; byte ranges from the .idx files
+  gfs: {
+    source: "NOAA GFS 0.25 (NOAA Open Data on AWS), public domain",
+    async latest() {
+      const B = "https://noaa-gfs-bdp-pds.s3.amazonaws.com";
+      const file = (t, h) => B + "/gfs." + ymd(t) + "/" + hh(t) + "/atmos/gfs.t" + hh(t) + "z.pgrb2.0p25.f" + String(h).padStart(3, "0");
+      const hours = []; for (let h = 0; h <= 48; h++) hours.push(h); for (let h = 51; h <= 120; h += 3) hours.push(h);
+      for (const t of cycles(6, 6)) {
+        if (!(await exists(file(t, 120) + ".idx"))) continue;
+        return { run: iso(t), steps: hours.map((h) => ({ h, msgs: async () => {
+          const f = file(t, h), idx = new TextDecoder().decode((await get(f + ".idx")).buf).trim().split("\n"), out = [];
+          for (const v of ["UGRD", "VGRD"]) {
+            const k = idx.findIndex((l) => l.indexOf(":" + v + ":10 m above ground:") > 0); if (k < 0) throw new Error("no " + v + " 10 m in " + f);
+            const a = +idx[k].split(":")[1], b = k + 1 < idx.length ? +idx[k + 1].split(":")[1] - 1 : a + 4000000;
+            out.push((await get(f, [a, b])).buf);
+          }
+          return out;
+        } })) };
+      }
+      throw new Error("no complete GFS run found");
+    },
+  },
+};
 
 async function doModel(model) {
-  if (model !== "arome") throw new Error("model not supported yet: " + model);
-  const meta = path.join(OUT, "wind-" + model + ".json"), { run, files } = await latestArome();
+  const def = MODELS_DEF[model]; if (!def) throw new Error("model not supported: " + model);
+  const meta = path.join(OUT, "wind-" + model + ".json"), { run, steps } = await def.latest();
   if (!FORCE && fs.existsSync(meta) && JSON.parse(fs.readFileSync(meta, "utf8")).run === run) { console.log(model, "run", run, "already written"); return false; }
-  console.log(model, "run", run, files.length, "hours");
-  const parts = new Array(files.length); let i = 0, bytesIn = 0;
+  console.log(model, "run", run, steps.length, "steps");
+  const parts = new Array(steps.length); let i = 0, bytesIn = 0;
   async function worker() {
-    while (i < files.length) {
-      const k = i++, f = files[k], msgs = await windMessages(f.url);
+    while (i < steps.length) {
+      const k = i++, st = steps[k], msgs = await st.msgs();
       msgs.forEach((m) => (bytesIn += m.length));
       const parsed = G.parse(new Uint8Array(Buffer.concat(msgs.map((m) => Buffer.from(m)))));
-      if (parsed.skipped.length) throw new Error(f.h + " h: " + JSON.stringify(parsed.skipped));
+      if (parsed.skipped.length || parsed.fields.length !== 2) throw new Error(st.h + " h: " + JSON.stringify(parsed.skipped) + " " + parsed.fields.length + " fields");
       parts[k] = parsed.fields.map((fl) => { const c = cut(fl); return grib2(Object.assign(c, { ref: fl.ref, fh: Math.round(fl.fcstH), param: fl.param })); });
       process.stdout.write(".");
     }
@@ -127,8 +183,7 @@ async function doModel(model) {
   const all = Buffer.concat(parts.flat().map((b) => Buffer.from(b)));
   fs.mkdirSync(OUT, { recursive: true });
   fs.writeFileSync(path.join(OUT, "wind-" + model + ".grb2"), all);
-  fs.writeFileSync(meta, JSON.stringify({ model, run, made: new Date().toISOString(), hours: files.length, box: BOX, bytes: all.length,
-    source: "Meteo-France AROME 0.01 (data.gouv.fr), Licence Ouverte 2.0" }, null, 1));
+  fs.writeFileSync(meta, JSON.stringify({ model, run, made: new Date().toISOString(), steps: steps.length, hours: steps[steps.length - 1].h, box: BOX, bytes: all.length, source: def.source }, null, 1));
   console.log("\n" + model, "written:", (all.length / 1e6).toFixed(1), "MB from", (bytesIn / 1e6).toFixed(1), "MB of messages");
   return true;
 }

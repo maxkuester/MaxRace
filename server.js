@@ -137,6 +137,8 @@ function startServer(opts) {
     // the tactician's own voice (scripts/voicepack-gen.py): the player and its clips, when they are on this computer
     if (p === "/voicepack.js") return sendFile(res, path.join(o.root, "voicepack.js"));
     if (p === "/coast-liguria.js") return sendFile(res, path.join(o.root, "coast-liguria.js"));
+    if (p === "/wx.js") return sendFile(res, path.join(o.root, "wx.js"));
+    if (p === "/chat.js") return sendFile(res, path.join(o.root, "chat.js"));
     if (p === "/depth-liguria.js") return sendFile(res, path.join(o.root, "depth-liguria.js"));
     if (p === "/hazards-liguria.js") return sendFile(res, path.join(o.root, "hazards-liguria.js"));
     if (p.startsWith("/voicepack/")) {
@@ -177,6 +179,7 @@ function startServer(opts) {
     if (p === "/scan") return json(res, scan.state());
     if (p === "/status") return json(res, source.status);
     if (p === "/race/save" && req.method === "POST") return saveRace(req, res);
+    if (p === "/claude" && req.method === "POST") return postClaude(req, res);
     if (p === "/shared" && req.method === "GET") {
       const v = Number(url.searchParams.get("v") || -1);
       return json(res, v === shared.ver ? { ver: shared.ver, same: true } : shared);
@@ -204,6 +207,33 @@ function startServer(opts) {
   });
 
   // a finished race (from this window or a tablet on the boat network) (CSV, GPX, report HTML) goes into its own folder under raceDir, plus a PDF of the report
+  // Claude for the page, on this computer only: the Messages API call is made here with the credentials of this Mac
+  // (an `ant auth login` profile or ANTHROPIC_API_KEY), so no key sits in the page. The page sends the request body
+  // (model, system, tools, messages...) and gets the response; the page runs the tool loop. Refused from other machines.
+  let claude = null;
+  function postClaude(req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra)) { res.writeHead(403); return res.end("Claude through this computer is for this computer only"); }
+    let body = "", size = 0;
+    req.on("data", (c) => { size += c.length; if (size > 20e6) { req.destroy(); return; } body += c; });
+    req.on("end", async () => {
+      const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
+      try {
+        const Anthropic = require("@anthropic-ai/sdk");
+        if (!claude) claude = new Anthropic();
+        const b = JSON.parse(body), betas = [];
+        if (b.fallbacks) betas.push("server-side-fallback-2026-07-01");
+        delete b.stream;
+        const msg = await claude.beta.messages.stream(Object.assign({}, b, betas.length ? { betas } : {})).finalMessage();
+        send(200, msg);
+      } catch (e) {
+        const Anthropic = require("@anthropic-ai/sdk");
+        if (e instanceof Anthropic.CredentialsError) return send(401, { error: { type: "credentials", message: "No Claude credentials on this computer: run `ant auth login` (or set ANTHROPIC_API_KEY)." } });
+        if (e instanceof Anthropic.APIError && e.status) return send(e.status, { error: { type: (e.error && e.error.error && e.error.error.type) || "api_error", message: e.message } });
+        send(502, { error: { type: "network", message: String((e && e.message) || e) } });
+      }
+    });
+  }
   function saveRace(req, res) {
     let body = "", size = 0;
     req.on("data", (c) => { size += c.length; if (size > 30e6) { req.destroy(); return; } body += c; });

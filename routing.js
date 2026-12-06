@@ -10,7 +10,8 @@
 //   biasWind(wind, b)    a wind corrected by a measured bias (direction in degrees, speed factor).
 // Land and shallows: the page passes opts.blocked(lat, lon) from its depth grid (EMODnet, land and water shallower than draft +
 // margin) and opts.exclude polygons (closed areas). Segments are sampled every opts.checkNm (default 0.5 nm). Outside the depth
-// grid's area the route can still cross land: check it on the chart.
+// grid's area the route can still cross land: check it on the chart. opts.current(tMs, lat, lon) -> {u, v} in m/s (east,
+// north, the way the water flows) drifts the boat on every step.
 // Works in the page (window.MRRouting) and in Node (module.exports).
 (function (root) {
   "use strict";
@@ -74,6 +75,10 @@
           var sec = dt / 1000 - (p.side && p.side !== side ? tackSec : 0);       // a tack or gybe eats part of the step
           if (sec <= 0) continue;
           var nm = v * sec / 3600, q = dest(p.lat, p.lon, h, nm);
+          if (o.current) {                                                       // the water moves the boat too
+            var c = o.current(p.t, p.lat, p.lon);
+            if (c && fin(c.u) && fin(c.v) && (c.u || c.v)) { var cs = Math.hypot(c.u, c.v) * 1.943844, cb = Math.atan2(c.u, c.v) * R2D; q = dest(q.lat, q.lon, (cb + 360) % 360, cs * dt / 3600000); }
+          }
           if (blocked(q.lat, q.lon) || segBlocked(blocked, p, q, o.checkNm || 0.5)) continue;
           var nt = p.t + dt, node = { lat: q.lat, lon: q.lon, t: nt, parent: p, side: side, hdg: h, twa: twa, tws: w.tws_kn, bsp: v, nm: nm };
           any = true;

@@ -44,6 +44,8 @@
       "speedcal.js",
       "voicepack.js",
       "coast-liguria.js",
+      "wx.js",
+      "chat.js",
       "depth-liguria.js",
       "hazards-liguria.js",
       "voicepack/**/*",
@@ -99,5 +101,8 @@
     "dmg": {
       "artifactName": "MaxRace.${ext}"
     }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
   }
 }

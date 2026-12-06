@@ -23,6 +23,8 @@ fs.copyFileSync(path.join(root, "polarlearn.js"), path.join(out, "polarlearn.js"
 fs.copyFileSync(path.join(root, "speedcal.js"), path.join(out, "speedcal.js"));
 fs.copyFileSync(path.join(root, "voicepack.js"), path.join(out, "voicepack.js"));
 fs.copyFileSync(path.join(root, "coast-liguria.js"), path.join(out, "coast-liguria.js"));
+fs.copyFileSync(path.join(root, "wx.js"), path.join(out, "wx.js"));
+fs.copyFileSync(path.join(root, "chat.js"), path.join(out, "chat.js"));
 fs.copyFileSync(path.join(root, "depth-liguria.js"), path.join(out, "depth-liguria.js"));
 fs.copyFileSync(path.join(root, "hazards-liguria.js"), path.join(out, "hazards-liguria.js"));
 // the tactician's own voice, made on this Mac (scripts/voicepack-gen.py); not in git, so CI builds go without it

@@ -50,12 +50,19 @@
     if (typeof v === "number") return isFinite(v) ? Math.round(v * 100) / 100 : null;
     if (v == null || typeof v === "string" || typeof v === "boolean") return v == null ? null : v;
     if (typeof v === "function" || depth > 4) return undefined;
-    if (Array.isArray(v)) return v.slice(0, 20).map(function (x) { return clean(x, depth + 1); });
+    if (Array.isArray(v)) return v.slice(0, depth < 0 ? 80 : 20).map(function (x) { return clean(x, depth + 1); });
     var o = {}; Object.keys(v).forEach(function (k) { var c = clean(v[k], depth + 1); if (c !== undefined) o[k] = c; }); return o;
   }
 
   // one Messages API call with the typed errors (shared by the assistant and the document finder)
+  // key "local": the page was opened from the MaxRace server on this computer, which calls Claude with this Mac's credentials
   function postJson(f, body, key) {
+    if (key === "local") {
+      return f("/claude", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(function (e) { throw err("network", "network: " + (e && e.message)); }).then(function (r) {
+        if (r.ok) return r.json();
+        return r.text().then(function (t) { var code = r.status === 401 || r.status === 403 ? "auth" : r.status === 429 ? "rate" : r.status >= 500 ? "server" : "request"; throw err(code, "HTTP " + r.status + ": " + t.slice(0, 300), { status: r.status }); });
+      });
+    }
     var headers = { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" };
     if (body.fallbacks) headers["anthropic-beta"] = "server-side-fallback-2026-07-01";
     return f(URL_, { method: "POST", headers: headers, body: JSON.stringify(body) }).catch(function (e) { throw err("network", "network: " + (e && e.message)); }).then(function (r) {
@@ -67,10 +74,13 @@
     });
   }
 
-  // create({fetch, getKey, getModel, tools, maxRounds, system})
+  // create({fetch, getKey, getModel, tools, maxRounds, system, serverTools, maxTokens, effort, keep, verify, onTool})
+  //   serverTools: Anthropic-hosted tools (web search, web fetch) added to the request; their results come back in the reply
+  //   keep: how many past turns to remember (default 3; the chat keeps the whole conversation)
+  //   tools[n].run may return a Promise (downloads, route calculations); onTool(name, input) is told before each one runs
   function create(opts) {
     var f = opts.fetch || (typeof fetch !== "undefined" ? fetch.bind(root) : null), tools = opts.tools || {}, names = Object.keys(tools), memory = [];
-    var toolDefs = names.map(function (n) { return { name: n, description: tools[n].description, input_schema: tools[n].input_schema || { type: "object", properties: {}, additionalProperties: false } }; });
+    var toolDefs = names.map(function (n) { return { name: n, description: tools[n].description, input_schema: tools[n].input_schema || { type: "object", properties: {}, additionalProperties: false } }; }).concat(opts.serverTools || []);
     function post(body, key) { return postJson(f, body, key); }
     function ask(question) {
       var key = opts.getKey && opts.getKey();
@@ -78,7 +88,7 @@
       var t0 = Date.now(), msgs = memory.concat([{ role: "user", content: question }]), sources = numbers(question), used = [], rounds = 0, api = 0;
       var model = (opts.getModel && opts.getModel()) || DEFAULT_MODEL, maxRounds = opts.maxRounds || 5, fb = opts.fallbacks !== false;
       function body() {
-        var b = { model: model, max_tokens: 1024, system: opts.system || SYSTEM, tools: toolDefs, messages: msgs, output_config: { effort: opts.effort || "low" } };
+        var b = { model: model, max_tokens: opts.maxTokens || 1024, system: typeof opts.system === "function" ? opts.system() : (opts.system || SYSTEM), tools: toolDefs, messages: msgs, output_config: { effort: opts.effort || "low" } };
         if (fb) b.fallbacks = "default";
         return b;
       }
@@ -92,21 +102,27 @@
         }).then(function (res) {
           api += Date.now() - ts;
           if (res.stop_reason === "refusal") throw err("refused", "refused");
+          if (res.stop_reason === "pause_turn") {                       // a long server-tool turn (web search): let it go on
+            msgs.push({ role: "assistant", content: res.content });
+            return step();
+          }
           if (res.stop_reason === "tool_use") {
             msgs.push({ role: "assistant", content: res.content });     // unchanged, thinking blocks included
-            var results = res.content.filter(function (b) { return b.type === "tool_use"; }).map(function (b) {
-              var out, bad = false;
-              try { if (!tools[b.name]) throw new Error("unknown tool"); out = clean(tools[b.name].run(b.input || {})); } catch (e) { out = { error: String(e.message || e) }; bad = true; }
-              if (!bad) { used.push(b.name); numbers(out, sources); }
-              return { type: "tool_result", tool_use_id: b.id, content: JSON.stringify(out === undefined ? null : out), is_error: bad };
+            var calls = res.content.filter(function (b) { return b.type === "tool_use"; });
+            return Promise.all(calls.map(function (b) {
+              if (opts.onTool) try { opts.onTool(b.name, b.input || {}); } catch (e) {}
+              return Promise.resolve().then(function () { if (!tools[b.name]) throw new Error("unknown tool"); return tools[b.name].run(b.input || {}); })
+                .then(function (r) { var out = clean(r, -2); used.push(b.name); numbers(out, sources); return { type: "tool_result", tool_use_id: b.id, content: JSON.stringify(out === undefined ? null : out) }; },
+                      function (e) { return { type: "tool_result", tool_use_id: b.id, content: JSON.stringify({ error: String((e && e.message) || e) }), is_error: true }; });
+            })).then(function (results) {
+              msgs.push({ role: "user", content: results });               // all results in one message
+              return step();
             });
-            msgs.push({ role: "user", content: results });                 // all results in one message
-            return step();
           }
           var text = res.content.filter(function (b) { return b.type === "text"; }).map(function (b) { return b.text; }).join(" ").replace(/\s+/g, " ").trim();
           if (res.stop_reason === "max_tokens" && !text) throw err("server", "empty answer (max_tokens)");
-          memory = memory.concat([{ role: "user", content: question }, { role: "assistant", content: text }]).slice(-6);
-          return { text: text, unverified: unverified(text, sources), tools: used, rounds: rounds, ms: Date.now() - t0, apiMs: api, model: res.model || model };
+          memory = memory.concat([{ role: "user", content: question }, { role: "assistant", content: text || "(nessun testo)" }]).slice(-2 * (opts.keep || 3));
+          return { text: text, unverified: opts.verify === false ? [] : unverified(text, sources), tools: used, rounds: rounds, ms: Date.now() - t0, apiMs: api, model: res.model || model };
         });
       }
       return step();

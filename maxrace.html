@@ -440,6 +440,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <select id="boatSel" class="boatsel" aria-label="Boat"></select>
     <span class="pill sim" id="srcPill"><i></i><span id="srcText">Simulator</span></span>
     <span class="pill err" id="logWarn" hidden title="Boat speed sensor">LOG 0 · vento da SOG</span>
+    <span class="pill" id="curPill" hidden title="Corrente misurata: COG/SOG meno HDG/BSP (con lo scarroccio), media di circa 90 s, verso dove va"></span>
     <span class="pill hide-sm" id="polarPill" title="Polar in use"><span id="polarText">Demo polar</span></span>
     <div class="seg vsw" role="group" aria-label="View"><button id="vInst" aria-pressed="true">Dash</button><button id="vMap" aria-pressed="false">Map</button><button id="vBoth" aria-pressed="false" title="Dash numbers and map together"><span class="lg">Dash+Map</span><span class="sm">D+M</span></button><button id="vStart" aria-pressed="false">Start</button><button id="vCam" aria-pressed="false" title="Targets: find the other boats with the phone camera">Cam</button><button id="vMic" aria-pressed="false" title="Ask MaxRace (or press the earphone stem)">🎙</button></div>
     <div class="spacer"></div>
@@ -1454,8 +1455,39 @@ function cogHeading(){
   if(hdgFromCog&&fin(raw.sog)&&raw.sog>=1.2)raw.hdg=raw.cog;
   if(hdgFromCog!==was)document.querySelectorAll(".tile.hdg .lbl,.o-hdg .lbl").forEach(function(l){l.textContent=hdgFromCog?"HDG (COG)":"HDG";});
 }
+// Current measured live: the boat over the ground (COG, SOG) minus the boat through the water (HDG, BSP, track corrected
+// for leeway). Only with a real compass and a real log (not the GPS stand-ins), moving at 1.5 kn or more, on a steady
+// heading (within 8° over the last 10 s: turns mix the two up), averaged over about 90 s. Valid after a minute of samples.
+// Leeway: K·heel/BSP² (K 10, at most 10°) when the heel is known, else 3° upwind and 0 off the wind; toward leeward.
+// A compass offset shows up as a false current (3° at 6 kn ≈ 0.3 kn): calibrate first.
+var curL={u:0,v:0,n:0,t:0,t0:0},curHdg=[];
+function leewayDeg(){
+  var lw=fin(raw.heel)&&raw.bsp>=1.5?Math.min(10,10*Math.abs(raw.heel)/(raw.bsp*raw.bsp)):Math.abs(raw.twa)<75?3:0;
+  return fin(raw.twa)?(raw.twa>=0?-lw:lw):0;          // wind from starboard: the boat slides to port
+}
+function liveCurrent(){
+  if(source==="sim"||hdgFromCog||bspFromSog)return;
+  if(!fin(raw.hdg)||!fin(raw.bsp)||!fin(raw.cog)||!fin(raw.sog)||raw.sog<1.5||raw.bsp<1.5)return;
+  var now=nowMs();
+  curHdg.push([now,raw.hdg]);while(curHdg.length&&now-curHdg[0][0]>10000)curHdg.shift();
+  if(curHdg.some(function(x){return Math.abs(wrap180(x[1]-raw.hdg))>8;}))return;
+  var tr=(raw.hdg+leewayDeg())*D2R,cg=raw.cog*D2R;
+  var du=raw.sog*Math.sin(cg)-raw.bsp*Math.sin(tr),dv=raw.sog*Math.cos(cg)-raw.bsp*Math.cos(tr);
+  if(!curL.n||now-curL.t>60000)curL={u:du,v:dv,n:0,t:now,t0:now};
+  var a=1-Math.exp(-Math.min(5,(now-curL.t)/1000||0.25)/90);
+  curL.u+=(du-curL.u)*a;curL.v+=(dv-curL.v)*a;curL.n++;curL.t=now;
+}
+// {u, v kn toward east/north, kn, toward °} or null when there is no recent, settled measurement
+function curLive(){
+  var now=nowMs();if(!curL.n||now-curL.t>30000||now-curL.t0<60000)return null;
+  return {u:curL.u,v:curL.v,kn:Math.hypot(curL.u,curL.v),toward:wrap360(Math.atan2(curL.u,curL.v)*R2D),min:Math.round((now-curL.t0)/60000)};
+}
+function renderCur(){
+  var c=curLive(),p=$("curPill");if(!p)return;
+  p.hidden=!c;if(c)p.textContent="Corrente "+c.kn.toFixed(1)+" kn → "+deg3(c.toward);
+}
 function derive(){
-  sogSpeed();cogHeading();logAlarm();
+  sogSpeed();cogHeading();logAlarm();liveCurrent();
   // No log: the instruments' own "true" wind was worked out with boat speed 0 (a chartplotter alone gives TWA = AWA,
   // TWS = AWS). Ignore it and compute true wind here from the apparent wind and SOG; TWD then from HDG (or COG) + TWA.
   if(bspFromSog){raw._t=0;raw._d=0;}
@@ -1641,7 +1673,7 @@ var lastTick=performance.now();
 function loop(){
   var now=Date.now(), p=performance.now(), dt=(p-lastTick)/1000; lastTick=p;
   if(source==="sim")simStep(Math.min(dt,1)); else derive();
-  applyCourse(); smooth(); courseTick(now); pushHist(now); recTick(now); render(now);
+  applyCourse(); smooth(); courseTick(now); pushHist(now); recTick(now); render(now); renderCur();
   if((view==="map"||view==="both")){renderMapNums();drawMap();}
   if(view==="start"){renderStart(now);drawStart();}
   checkGun(now);
@@ -1658,9 +1690,15 @@ function dtwBtw(){
   if(fin(S.dtw))o.d=S.dtw;
   return o;
 }
+// with the measured current the laylines are ground tracks: target heading at target BSP plus the current
+function overGround(head,spd,c){
+  if(!c)return {h:head,v:spd};
+  var u=spd*Math.sin(head*D2R)+c.u,v=spd*Math.cos(head*D2R)+c.v;
+  return {h:wrap360(Math.atan2(u,v)*R2D),v:Math.hypot(u,v)};
+}
 function layDirs(twd,tws,upMark){
-  var T=targets(tws),al=upMark?T.up.twa:T.dn.twa;
-  return {s:wrap360(twd-al+180),p:wrap360(twd+al+180)};   // direction from the mark along each layline
+  var T=targets(tws),g=upMark?T.up:T.dn,al=g.twa,c=curLive();
+  return {s:wrap360(overGround(twd-al,g.bsp,c).h+180),p:wrap360(overGround(twd+al,g.bsp,c).h+180)};   // direction from the mark along each layline
 }
 // distance and time to both laylines:
 // - the one ahead on the current tack, along COG at SOG
@@ -1678,9 +1716,10 @@ function layInfo(){
   var M=[Math.sin(bd.b*D2R)*bd.d,Math.cos(bd.b*D2R)*bd.d],side=S.twa>=0?1:-1,dirs=layDirs(S.twd,S.tws,up);
   var T=targets(S.tws),g=up?T.up:T.dn;
   var here=hitLay(M,fin(S.cog)?S.cog:S.hdg,side>0?dirs.p:dirs.s);
-  var there=hitLay(M,wrap360(S.twd+side*g.twa),side>0?dirs.s:dirs.p);
+  var og=overGround(wrap360(S.twd+side*g.twa),g.bsp,curLive());
+  var there=hitLay(M,og.h,side>0?dirs.s:dirs.p);
   if(here){here.spd=S.sog;here.mode="this tack";}
-  if(there){there.spd=g.bsp;there.mode="after tack";there.pen=up?tackCost(S.tws):0;}   // the tack costs seconds: added to the time of the layline after tacking
+  if(there){there.spd=og.v;there.mode="after tack";there.pen=up?tackCost(S.tws):0;}   // the tack costs seconds: added to the time of the layline after tacking
   var o={};o[side>0?"port":"stbd"]=here;o[side>0?"stbd":"port"]=there;return o;
 }
 // seconds a tack costs at this TWS: the median of the measured tacks in the same wind band (3 or more), else the profile value
@@ -2399,7 +2438,7 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // for the voice (voice.js): what it reads out
   tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},curLive:function(){return curLive();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2774,7 +2813,7 @@ var pendingCourse=null;
 function chatTools(){
   var obj=function(p,req){return {type:"object",properties:p,required:req||[],additionalProperties:false};};
   return {
-    get_context:{description:"Lo stato di MaxRace adesso: data e ora (locale e UTC), barca (nome, polare, pescaggio), posizione GPS e velocità se ci sono, evento attivo (dove e quando), eventi salvati, meteo caricato (modelli e periodo, corrente), boe, sequenza e linea di partenza. Chiamalo per primo.",
+    get_context:{description:"Lo stato di MaxRace adesso: data e ora (locale e UTC), barca (nome, polare, pescaggio), posizione GPS e velocità se ci sono, evento attivo (dove e quando), eventi salvati, meteo caricato (modelli e periodo, corrente), corrente misurata a bordo, boe, sequenza e linea di partenza. Chiamalo per primo.",
       input_schema:obj({}),run:function(){
         var ev=evActive(),now=Date.now();
         return {now_local:new Date(now).toLocaleString("it-IT"),now_utc:new Date(now).toISOString(),
@@ -2784,7 +2823,8 @@ function chatTools(){
           weather:wx?{area:wx.box,models:Object.keys(wx.models).map(function(m){var f=wx.models[m];return {id:m,label:f.label,from:localT(f.times[0]),to:localT(f.times[f.times.length-1])};}),missing:wx.missing,current:!!wx.current,in_use:wxBest(),loaded:localT(wx.made)}:null,
           marks:course.marks.map(function(m){return {name:m.name,lat:+m.lat.toFixed(5),lon:+m.lon.toFixed(5)};}),
           sequence:course.seq.map(function(l){var m=markById(l.id);return m?m.name:null;}).filter(Boolean),active_mark:activeMark()?activeMark().name:null,
-          start_line:line&&line.pin&&line.boat?{pin:line.pin,committee:line.boat}:null};
+          start_line:line&&line.pin&&line.boat?{pin:line.pin,committee:line.boat}:null,
+          current_measured:(function(c){return c?{toward_deg:Math.round(c.toward),kn:+c.kn.toFixed(2),averaged_min:c.min,note:"COG/SOG meno HDG/BSP con lo scarroccio stimato; un offset di bussola appare come corrente"}:null;})(curLive())};
       }},
     set_event:{description:"Imposta (o aggiorna) l'evento in cui l'utente regata: nome, località, coordinate del campo di regata (centro), date, raggio dell'area in miglia (default 15) e indirizzo dell'albo ufficiale se lo conosci. Diventa l'evento attivo: meteo e rotte usano la sua area.",
       input_schema:obj({name:{type:"string"},place:{type:"string"},lat:{type:"number"},lon:{type:"number"},start_date:{type:"string",description:"YYYY-MM-DD"},end_date:{type:"string",description:"YYYY-MM-DD"},radius_nm:{type:"number"},notice_board_url:{type:"string"},notes:{type:"string"},first_warning_local:{type:"string",description:"ora locale del primo segnale di avviso, HH:MM, dai documenti"}},["name","place","lat","lon","start_date","end_date"]),
@@ -2863,7 +2903,8 @@ function diaryTick(){
   var cur=wx&&wx.current?MRGrib.sample(wx.current,S.lat,S.lon,t):null;
   var e={t:t,lat:+S.lat.toFixed(4),lon:+S.lon.toFixed(4),event:ev?ev.id:null,boat:boatName||null,twd:fin(twd)?Math.round(twd):fin(S.twd)?Math.round(S.twd):null,tws:+S.tws.toFixed(1),
     sog:fin(S.sog)?+S.sog.toFixed(1):null,bsp:fin(S.bsp)?+S.bsp.toFixed(1):null,from_gps:{hdg:hdgFromCog,bsp:bspFromSog},models:models,
-    current:cur?{toward:Math.round(wrap360(Math.atan2(cur.u,cur.v)*R2D)),kn:+(Math.hypot(cur.u,cur.v)*KN).toFixed(2)}:null};
+    current:cur?{toward:Math.round(wrap360(Math.atan2(cur.u,cur.v)*R2D)),kn:+(Math.hypot(cur.u,cur.v)*KN).toFixed(2)}:null,
+    current_measured:(function(c){return c?{toward:Math.round(c.toward),kn:+c.kn.toFixed(2)}:null;})(curLive())};
   idb("readwrite",function(st){var g=st.get("diary:"+day);g.onsuccess=function(){var a=g.result||[];a.push(e);st.put(a,"diary:"+day);};return g;}).catch(function(){});
 }
 setInterval(diaryTick,600000);

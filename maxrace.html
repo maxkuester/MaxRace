@@ -387,6 +387,8 @@ html,body{touch-action:manipulation}   /* no double-tap zoom: the page never zoo
 .aisrow input{width:20px;height:20px;accent-color:var(--accent)}
 .aislist li.on{border-color:var(--accent)}
 #aisBtn{font-size:.8rem}
+.gribbar{position:absolute;left:70px;right:84px;top:8px;display:flex;gap:8px;align-items:center;background:var(--face);opacity:.92;border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:12px}
+.gribbar input{flex:1}
 
 /* ---- start view zoom toggle ---- */
 .a-free{position:relative}
@@ -443,6 +445,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <div class="spacer"></div>
     <button class="btn racebtn" id="raceBtn" title="Record the race and get the post-race report">Race</button>
     <button class="btn" id="refBtn" title="Lock the current mean TWD as reference for the shift trace">Ref TWD</button>
+    <button class="btn" id="docsBtn" title="Race documents: find the Notice of Race and Sailing Instructions online, or open a file">Docs</button>
     <button class="btn" id="themeBtn">Night</button>
     <button class="btn primary" id="setBtn">Settings</button>
   </header>
@@ -545,7 +548,10 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
         <button class="btn" id="zOut" aria-label="Zoom out">−</button>
         <button class="btn" id="zFit" aria-pressed="true">Fit</button>
         <button class="btn" id="aisBtn" aria-label="AIS fleet">AIS</button>
+        <button class="btn" id="gribBtn" aria-label="Wind forecast layer" aria-pressed="false" hidden>Wind</button>
+        <button class="btn" id="routeBtn" aria-label="Fastest route to the active mark" aria-pressed="false">Route</button>
       </div>
+      <div class="gribbar" id="gribBar" hidden><input type="range" id="gribT" aria-label="Forecast time"><span id="gribLbl"></span></div>
     </div>
     <div class="mapnums">
       <div class="tile o-bsp"><div class="blk bsp" id="tm-bsp"><div class="lbl">BSP <small>kn</small></div><div class="val" id="m-bsp">--</div></div></div>
@@ -780,6 +786,26 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
       <div class="row" style="margin-top:6px"><button class="btn primary" id="crsPasteBtn">Add these marks</button></div>
     </div>
 
+    <div>
+      <h3>Import marks from a GPX or KML file</h3>
+      <p>Waypoints and route points from GPX, placemarks from KML. Order is the file's order.</p>
+      <div class="row"><input type="file" id="crsFile" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml,text/xml"><label><input type="checkbox" id="crsFileSeq" checked> add to sequence</label></div>
+    </div>
+
+    <div>
+      <h3>Race documents (Notice of Race, Sailing Instructions, amendments)</h3>
+      <p>Open a PDF or text file, or paste the text. MaxRace lists the positions, start times, VHF channel, time limits and course types it finds, with the line they come from. Nothing is used until you tick it and confirm. Every document read is kept on this device, so it is there at sea without a signal. Scanned PDFs (pictures of pages) cannot be read.</p>
+      <div class="row"><input type="text" id="rdEvent" placeholder="Event name, or the address of its page (racingrulesofsailing.org, manage2sail, club site)" style="flex:1;min-width:200px"><button class="btn primary" id="rdFind">Find documents online</button></div>
+      <p style="font-size:12px;opacity:.75;margin-top:2px">Needs the assistant's API key (Settings > Voice). You can paste the address of the event page (for example a racingrulesofsailing.org event page): it is read directly and its documents followed. The event name or address goes to Anthropic, which searches the web and reads the documents; MaxRace then reads the documents' own text (not the model's summary) and lists what it finds for you to confirm.</p>
+      <div class="row"><input type="file" id="rdFile" accept=".pdf,.txt,.md,text/plain,application/pdf" multiple></div>
+      <textarea id="rdPaste" spellcheck="false" placeholder="…or paste the text here"></textarea>
+      <div class="row" style="margin-top:6px"><button class="btn" id="rdRead">Read pasted text</button><label><input type="checkbox" id="rdSeq" checked> add ticked marks to the sequence</label></div>
+      <div class="msg" id="rdMsg"></div>
+      <div id="rdList"></div>
+      <div class="row" id="rdActs" hidden><button class="btn primary" id="rdAdd">Add ticked marks</button></div>
+      <div id="rdCache"></div>
+    </div>
+
     <div class="row">
       <button class="btn" id="crsDemo">Demo course around the boat</button>
       <button class="btn" id="crsClear">Clear course</button>
@@ -827,11 +853,17 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
         <label><input type="checkbox" id="vcLay"> Time to the layline every 2 min ("occhio alla layline" every 20 s in the last minute)</label>
         <label><input type="checkbox" id="vcTack"> Call when a tack starts to cross a boat ("Puoi virare: passi davanti a…")</label>
         <label>Margins in <select id="vcUnit"><option value="len">boat lengths</option><option value="m">metres</option></select></label>
+        <label><input type="checkbox" id="vcLlm"> Race assistant (cloud model, needs a connection)</label>
+        <div id="vcLlmBox" style="margin-left:22px" hidden>
+          <label>API key <input type="password" id="vcLlmKey" autocomplete="off" placeholder="sk-ant-…" style="max-width:240px"></label>
+          <label>Model <input type="text" id="vcLlmModel" placeholder="claude-opus-5-5 (default)" style="max-width:200px"></label>
+          <label><input type="checkbox" id="vcLlmAll"> Ask the assistant for every question (otherwise only when the built-in commands do not understand)</label>
+          <div class="row"><input type="text" id="vcAsk" placeholder="Type a question to try it" style="flex:1"><button class="btn" id="vcAskGo">Ask</button></div>
+          <p style="font-size:12px;opacity:.75">The key stays on this device only. Each question sends the question and the live numbers the assistant asks for (speed, wind, line, boats nearby) to Anthropic; nothing else. Without a connection the built-in commands still work. Answers with a number that does not come from the data are flagged.</p>
+          <div class="msg" id="vcLat"></div>
+        </div>
         <label>Boat length <input type="number" id="vcLen" step="0.1" style="width:60px"> m</label>
       </div>
-      <h4 style="margin:14px 0 4px">Ask Claude</h4>
-      <p>Questions the commands above do not cover go to Claude with the live data (wind, speed, start, laylines, boats around), and the answer is spoken. Needs internet and your own Anthropic API key (console.anthropic.com › API Keys); it stays on this device. A few cents per question.</p>
-      <div class="row" style="gap:8px"><input type="password" id="vcKey" placeholder="sk-ant-…" autocomplete="off" style="flex:1;min-width:200px"><button class="btn" id="vcKeyTest">Test</button></div>
       <p>For a natural voice instead of the robotic one, download an Italian Premium or Enhanced voice once: iPhone Settings › Accessibility › Spoken Content › Voices › Italian (for example Federica Premium). MaxRace uses the best one installed by itself. On Android: Settings › Text-to-speech › Google › Install voice data › Italian.</p>
       <div class="msg" id="vcMsg"></div>
     </div>
@@ -894,6 +926,35 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
         <label>Tack loss s <input type="text" id="mTack" inputmode="decimal" style="max-width:80px"></label>
         <label>Luff loss s <input type="text" id="mLuff" inputmode="decimal" style="max-width:80px"></label>
       </div>
+    </div>
+
+    <div>
+      <h3>Wind forecast (GRIB)</h3>
+      <p>Open a GRIB file (GRIB1 or GRIB2, 10 m wind; from Saildocs, zyGrib, NOAA GFS and others). It is kept on this device, so it works offline. The map gets a Wind layer with a time slider, and MaxRace compares the forecast with the wind you measured. Files packed as JPEG2000 or PNG are not read: the message says so.</p>
+      <div class="row"><input type="file" id="gribFile" accept=".grb,.grb2,.grib,.grib2,.bin,application/octet-stream"><button class="btn" id="gribDel">Remove</button></div>
+      <div class="msg" id="gribMsg">No forecast loaded.</div>
+    </div>
+
+    <div>
+      <h3>Routing to the active mark</h3>
+      <p>The Route button on the map works out the fastest way from the boat to the active mark with the boat's polar (learned polar if you use it), the tack cost measured on this boat, and the forecast wind if a GRIB covers the route (else the wind measured now, held constant). It is recomputed every two minutes and when the forecast changes. There is no coastline in MaxRace: the route can cross land, so check it on the chart.</p>
+      <div class="row"><button class="btn" id="rtEns">Ensemble (±15°, ±10%)</button><button class="btn" id="rtDep">Best departure (next 12 h)</button></div>
+      <div class="msg" id="rtMsg">Choose Route on the map.</div>
+    </div>
+
+    <div>
+      <h3>Speed and compass</h3>
+      <p>Sail a steady stretch (at least 40 s, same heading), then the opposite course, once or twice. MaxRace pairs the reciprocal runs: the current cancels out in the pair, so it can tell if the log reads high or low and how far the compass is from the track. Apply only when it says usable (two pairs or more, little spread). Corrections are kept with the boat and applied to boat speed and heading as they come in.</p>
+      <div class="msg" id="spOut">Nothing measured yet.</div>
+      <div class="row"><button class="btn" id="spApply">Apply correction</button><button class="btn" id="spReset">Reset to 1.000 / 0°</button></div>
+    </div>
+
+    <div>
+      <h3>Learned polar</h3>
+      <p>Steady sailing (no tack, no turn, wind and speed settled) is sorted in bins of 2 kn of wind and 5° of angle; each bin's target is its 90th percentile once it has 20 samples, otherwise the reference polar stays. Real sailing only: nothing is learned from the simulator or the phone GPS. The table below shows how many samples each bin has.</p>
+      <div class="msg" id="plOut">Nothing learned yet.</div>
+      <div id="plGrid" style="overflow-x:auto;margin:6px 0"></div>
+      <div class="row"><button class="btn" id="plUse">Use learned polar</button><button class="btn" id="plUndo">Restore previous polar</button><button class="btn" id="plClear">Forget learned data</button></div>
     </div>
 
     <div>
@@ -975,7 +1036,7 @@ function wrap180(a){a=wrap360(a);return a>180?a-360:a;}
 function $(id){return document.getElementById(id);}
 var SP="maxrace:",OLD=["racedash:","c7dash:"];
 var sync={ver:0,timer:null,applying:false,del:{},t:{}};
-var PK={polar:1,manv:1,bow:1,nmea:1,skurl:1,src:1,boat:1,calib:1};
+var PK={polar:1,manv:1,bow:1,nmea:1,skurl:1,src:1,boat:1,calib:1,corr:1};
 function save(k,v){try{localStorage.setItem(SP+k,JSON.stringify(v));}catch(e){}if(PK[k])profHook(k,v);if(k==="course"||k==="line")syncLocal(k);}
 function load(k,d){try{var v=localStorage.getItem(SP+k);for(var i=0;v==null&&i<OLD.length;i++){v=localStorage.getItem(OLD[i]+k);if(v!=null)localStorage.setItem(SP+k,v);}return v==null?d:JSON.parse(v);}catch(e){return d;}}
 function forget(k){try{localStorage.removeItem(SP+k);OLD.forEach(function(p){localStorage.removeItem(p+k);});}catch(e){}if(PK[k])profHook(k,undefined);}
@@ -1120,6 +1181,10 @@ function setPolar(p){P=normPolar(p);tgtCache={};$("polarText").textContent=p.nam
 
 /* ---------- data ---------- */
 var raw={}, S={}, damp=load("damp",0.35);
+// calibration corrections (Settings > Speed and compass): BSP factor and heading offset, applied where the instrument values come in
+var corr=load("corr",null)||{k:1,off:0};
+function cB(v){return corr.k&&corr.k!==1?v*corr.k:v;}
+function cH(v){return corr.off?wrap360(v+corr.off):v;}
 var source="sim", ws=null;
 
 /* simulator */
@@ -1254,14 +1319,14 @@ function trueFromApp(aws,awa,bsp){
 
 /* Signal K */
 var SKMAP={
-  "navigation.speedThroughWater":function(v){raw.bsp=v*KN;},
+  "navigation.speedThroughWater":function(v){raw.bsp=cB(v*KN);},
   "environment.wind.speedTrue":function(v){raw.tws=v*KN;raw._t=1;},
   "environment.wind.angleTrueWater":function(v){raw.twa=wrap180(v*R2D);raw._t=1;},
   "environment.wind.directionTrue":function(v){raw.twd=wrap360(v*R2D);raw._d=1;},
   "environment.wind.speedApparent":function(v){raw.aws=v*KN;},
   "environment.wind.angleApparent":function(v){raw.awa=wrap180(v*R2D);},
-  "navigation.headingTrue":function(v){raw.hdg=wrap360(v*R2D);raw._h=1;},
-  "navigation.headingMagnetic":function(v){if(!raw._h)raw.hdg=wrap360(v*R2D);},
+  "navigation.headingTrue":function(v){raw.hdg=cH(wrap360(v*R2D));raw._h=1;},
+  "navigation.headingMagnetic":function(v){if(!raw._h)raw.hdg=cH(wrap360(v*R2D));},
   "navigation.speedOverGround":function(v){raw.sog=v*KN;},
   "navigation.courseOverGroundTrue":function(v){raw.cog=wrap360(v*R2D);},
   "navigation.attitude":function(v){if(v&&fin(v.roll))raw.heel=v.roll*R2D;},
@@ -1579,14 +1644,20 @@ function layInfo(){
   var here=hitLay(M,fin(S.cog)?S.cog:S.hdg,side>0?dirs.p:dirs.s);
   var there=hitLay(M,wrap360(S.twd+side*g.twa),side>0?dirs.s:dirs.p);
   if(here){here.spd=S.sog;here.mode="this tack";}
-  if(there){there.spd=g.bsp;there.mode="after tack";}
+  if(there){there.spd=g.bsp;there.mode="after tack";there.pen=up?tackCost(S.tws):0;}   // the tack costs seconds: added to the time of the layline after tacking
   var o={};o[side>0?"port":"stbd"]=here;o[side>0?"stbd":"port"]=there;return o;
+}
+// seconds a tack costs at this TWS: the median of the measured tacks in the same wind band (3 or more), else the profile value
+function tackCost(tws){
+  var m=calSummary(),b=(m.bands||[]).filter(function(x){return fin(tws)&&tws>=x.lo&&tws<x.hi;})[0];
+  if(b&&b.n>=3&&fin(b.tackLoss))return Math.max(0,b.tackLoss);
+  return fin(manv.tack)?Math.max(0,manv.tack):0;
 }
 function layText(x){
   if(!x)return {t:"--",d:"no mark"};
   if(x.past)return {t:"PAST",d:"overstood"};
   if(!x.hit)return {t:"--",d:"not converging"};
-  return {t:fin(x.spd)&&x.spd>0.3?fmtTime(x.d/x.spd*3600):"--",d:(x.d<10?x.d.toFixed(2):x.d.toFixed(1))+" nm",m:x.mode};
+  return {t:fin(x.spd)&&x.spd>0.3?fmtTime(x.d/x.spd*3600+(x.pen||0)):"--",d:(x.d<10?x.d.toFixed(2):x.d.toFixed(1))+" nm",m:x.mode};
 }
 function renderMapNums(){
   $("m-bsp").textContent=bspTxt();perf("tm-bsp",perfNow());
@@ -1749,6 +1820,8 @@ function drawMap(){
     if(al2&&course.auto){ctx.strokeStyle=col("--target");ctx.globalAlpha=0.35;ctx.setLineDash([3*d,4*d]);ctx.beginPath();ctx.arc(m1[0],m1[1],course.radius/1852*s,0,2*Math.PI);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;}
     if(al2){ctx.font="700 "+(13*d)+"px 'Barlow Condensed', sans-serif";ctx.textAlign="center";ctx.fillStyle=al2.leg.side==="S"?col("--stbd"):col("--port");
       ctx.fillText(al2.leg.side==="S"?"leave to STBD":"leave to PORT",m1[0],m1[1]+28*d);}}
+  if(gribLayer())drawGrib(ctx,col,d,W,H,s,cx,cy,lat0,lon0,k);
+  if(routeShow&&routeRes&&routeRes.ok)drawRoute(ctx,col,d,sc,nm);
   // boat, with a 1-minute COG/SOG vector
   var bp=sc([0,0]);
   function tag(t,x,y,c,sz,al){ctx.font="700 "+(sz*d)+"px "+cs.getPropertyValue("--digits");ctx.textAlign=al||"center";ctx.textBaseline="middle";
@@ -2270,11 +2343,11 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   },
   moveMark:function(id,lat,lon){var m=markById(id);if(!m)return;m.lat=lat;m.lon=lon;saveCourse();renderCourse();},
   // for the voice (voice.js): what it reads out
-  hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
+  tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
   layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
-  calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},calApply:function(){return calApply();},
+  calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
   cdSync:function(){var r=cdRem(Date.now());if(!cd.run||!fin(r))return NaN;var r2=Math.max(0,Math.round(r/60)*60);cd.end=Date.now()+r2*1000;return r2;}};
 // the Capacitor app sends the same calls as one event: {fn, arg}
@@ -2341,10 +2414,10 @@ function parseNMEA(line){
     case "MWV":{var a=nmNum(f[1]),sp=kn(nmNum(f[3]),f[4]);if(f[5]!=="A")break;
       if(f[2]==="R"){raw.awa=wrap180(a);raw.aws=sp;}else if(f[2]==="T"){raw.twa=wrap180(a);raw.tws=sp;raw._t=1;instT={a:wrap180(a),s:sp,t:nowMs()};}break;}
     case "MWD":{var d=nmNum(f[1]);if(fin(d)){raw.twd=wrap360(d);raw._d=1;}var w=nmNum(f[5]);if(fin(w))raw.tws=w;break;}
-    case "VHW":{var b=nmNum(f[5]);if(fin(b)){raw.bsp=b;if(b>=0.3||!(raw.sog>=1.5))bspSeen=nowMs();}var ht=nmNum(f[1]);if(fin(ht)&&!raw._h){raw.hdg=ht;hdgSeen=nowMs();}break;}
-    case "HDT":{var h=nmNum(f[1]);if(fin(h)){raw.hdg=h;raw._h=1;hdgSeen=nowMs();}break;}
-    case "HDG":{var hm=nmNum(f[1]),vr=nmNum(f[4]);if(fin(hm)&&!raw._h){raw.hdg=wrap360(hm+(fin(vr)?(f[5]==="W"?-vr:vr):0));hdgSeen=nowMs();}break;}
-    case "HDM":{var h2=nmNum(f[1]);if(fin(h2)&&!raw._h){raw.hdg=h2;hdgSeen=nowMs();}break;}
+    case "VHW":{var b=nmNum(f[5]);if(fin(b)){raw.bsp=cB(b);if(b>=0.3||!(raw.sog>=1.5))bspSeen=nowMs();}var ht=nmNum(f[1]);if(fin(ht)&&!raw._h){raw.hdg=cH(ht);hdgSeen=nowMs();}break;}
+    case "HDT":{var h=nmNum(f[1]);if(fin(h)){raw.hdg=cH(h);raw._h=1;hdgSeen=nowMs();}break;}
+    case "HDG":{var hm=nmNum(f[1]),vr=nmNum(f[4]);if(fin(hm)&&!raw._h){raw.hdg=cH(wrap360(hm+(fin(vr)?(f[5]==="W"?-vr:vr):0)));hdgSeen=nowMs();}break;}
+    case "HDM":{var h2=nmNum(f[1]);if(fin(h2)&&!raw._h){raw.hdg=cH(h2);hdgSeen=nowMs();}break;}
     case "VTG":{var c=nmNum(f[1]),so=nmNum(f[5]);if(!gpsOk(so))break;if(fin(c))raw.cog=c;if(fin(so))raw.sog=so;break;}
     case "RMC":{if(f[2]!=="A")break;var la=nmLat(nmNum(f[3]),f[4]),lo=nmLat(nmNum(f[5]),f[6]);if(fin(la)){raw.lat=la;raw.lon=lo;}
       var s2=nmNum(f[7]),c2=nmNum(f[8]);if(!gpsOk(s2))break;if(fin(s2))raw.sog=s2;if(fin(c2))raw.cog=c2;break;}
@@ -2563,6 +2636,191 @@ $("crsPasteBtn").onclick=function(){
   crsMsg(ok+" mark"+(ok===1?"":"s")+" added"+(bad.length?". Not recognised: line "+bad.join(", "):"."),bad.length?"err":"ok");
   if(!bad.length)$("crsPaste").value="";
 };
+$("crsFile").onchange=function(e){
+  var f=e.target.files&&e.target.files[0];if(!f)return;
+  var rd=new FileReader();
+  rd.onload=function(){
+    var r=window.MRMarks?MRMarks.parse(String(rd.result)):{format:"",marks:[],skipped:0},seq=$("crsFileSeq").checked;
+    if(!r.marks.length){crsMsg("No marks found in "+f.name+(r.format?"":" (not a GPX or KML file)")+".","err");}
+    else{r.marks.forEach(function(p){addMark(p.name,p.lat,p.lon,seq);});saveCourse();renderCourse();
+      crsMsg(r.marks.length+" mark"+(r.marks.length===1?"":"s")+" imported from "+f.name+(r.skipped?"; "+r.skipped+" skipped (bad coordinates)":"")+".","ok");}
+    e.target.value="";
+  };
+  rd.onerror=function(){crsMsg("Cannot read "+f.name+".","err");};
+  rd.readAsText(f);
+};
+/* ---------- wind forecast (grib.js): file kept in IndexedDB, map layer with a time slider, forecast against measured ---------- */
+var gribWind=null,gribName="",gribShow=load("gribOn",false),gribT=null;
+function gribMsg(t,c){var m=$("gribMsg");if(m){m.textContent=t;m.className="msg "+(c||"");}}
+function idb(mode,fn){
+  return new Promise(function(res,rej){
+    try{var rq=indexedDB.open("maxrace",1);rq.onupgradeneeded=function(){rq.result.createObjectStore("kv");};
+      rq.onerror=function(){rej(rq.error);};
+      rq.onsuccess=function(){var db=rq.result,tx=db.transaction("kv",mode),st=tx.objectStore("kv"),r=fn(st);tx.oncomplete=function(){db.close();res(r&&r.result);};tx.onerror=function(){rej(tx.error);};};
+    }catch(e){rej(e);}
+  });
+}
+function gribSet(buf,name,keep){
+  var r=MRGrib.parse(buf),w=MRGrib.buildWind(r.fields);
+  if(!w){var why=r.skipped.length?" ("+r.skipped.slice(0,2).map(function(x){return (x.param?x.param+": ":"")+x.reason;}).join("; ")+")":"";throw new Error("no 10 m wind found in this file"+why);}
+  gribWind=w;gribName=name;gribT=null;
+  if(keep)idb("readwrite",function(st){return st.put({name:name,buf:buf,t:Date.now()},"grib");}).catch(function(){gribMsg("Loaded, but it could not be kept for offline use on this device.","err");});
+  gribUi();if(routeShow)setTimeout(function(){routeCompute();drawMap();},0);return {skipped:r.skipped,ignored:w.ignored};
+}
+function gribInfo(){
+  if(!gribWind)return null;var b=MRGrib.bounds(gribWind),n=gribWind.times.length;
+  return {name:gribName,from:b.from,to:b.to,steps:n,stepH:n>1?(gribWind.times[1]-gribWind.times[0])/3600000:null,north:b.north,south:b.south,west:b.west,east:b.east};
+}
+function gribAt(lat,lon,t){return gribWind?MRGrib.sample(gribWind,lat,lon,t==null?Date.now():t):null;}
+function gribLayer(){return gribWind&&gribShow;}
+function gribUi(){
+  var i=gribInfo(),f=function(t){return new Date(t).toLocaleString([],{weekday:"short",hour:"2-digit",minute:"2-digit"});};
+  $("gribBtn").hidden=!i;$("gribBtn").setAttribute("aria-pressed",!!gribLayer());$("gribBar").hidden=!gribLayer();
+  if(!i){gribMsg("No forecast loaded.");return;}
+  var sl=$("gribT");sl.min=i.from;sl.max=i.to;sl.step=900000;sl.value=Math.min(i.to,Math.max(i.from,gribT==null?Date.now():gribT));
+  var cmp=gribCompare();
+  gribMsg(i.name+": "+f(i.from)+" to "+f(i.to)+", "+i.steps+" time"+(i.steps===1?"":"s")+(i.stepH?" every "+i.stepH+" h":"")+", area "+i.south.toFixed(1)+"–"+i.north.toFixed(1)+"°N, "+i.west.toFixed(1)+"–"+i.east.toFixed(1)+"°E."+(cmp?" "+cmp:""),"ok");
+  $("gribLbl").textContent=f(+sl.value)+(Math.abs(+sl.value-Date.now())<600000?" (now)":"");
+}
+// forecast against what was measured over the last 30 minutes, at the boat's own position and time
+function gribCompare(){
+  if(!gribWind||!hist.length)return "";
+  var n=0,dd=[],ds=[],now=Date.now(),last=0;
+  hist.forEach(function(h){
+    if(now-h.t>1800000||h.t-last<60000||!fin(h.twd)||!fin(h.tws)||!fin(h.lat))return;last=h.t;
+    var f=MRGrib.sample(gribWind,h.lat,h.lon,h.t);if(!f)return;
+    dd.push(wrap180(f.twd_deg-h.twd));ds.push(f.tws_kn-h.tws);n++;
+  });
+  if(n<3)return "";
+  var mean=function(a){return a.reduce(function(x,y){return x+y;},0)/a.length;},mae=function(a){return mean(a.map(Math.abs));},sg=function(v,d){return (v>0?"+":"")+v.toFixed(d);};
+  return "Forecast against measured, last "+n+" min: direction "+sg(mean(dd),0)+"° (typical error "+mae(dd).toFixed(0)+"°), speed "+sg(mean(ds),1)+" kn (typical error "+mae(ds).toFixed(1)+" kn).";
+}
+function drawGrib(ctx,col,d,W,H,s,cx,cy,lat0,lon0,k){
+  var t=gribT==null?Date.now():gribT,stepPx=70*d;ctx.save();ctx.textAlign="center";ctx.textBaseline="middle";ctx.font="700 "+(10*d)+"px "+getComputedStyle(document.documentElement).getPropertyValue("--digits");
+  for(var X=stepPx/2;X<W;X+=stepPx)for(var Y=stepPx/2;Y<H;Y+=stepPx){
+    var nx=cx+(X-W/2)/s,ny=cy-(Y-H/2)/s,f=MRGrib.sample(gribWind,lat0+ny/60,lon0+nx/(60*k),t);if(!f)continue;
+    var to=(f.twd_deg+180)*D2R,dx=Math.sin(to),dy=-Math.cos(to),L=16*d,c="hsl("+Math.round(220-Math.min(1,f.tws_kn/30)*220)+",75%,50%)";
+    ctx.globalAlpha=0.8;ctx.strokeStyle=c;ctx.fillStyle=c;ctx.lineWidth=2*d;ctx.beginPath();ctx.moveTo(X-dx*L,Y-dy*L);ctx.lineTo(X+dx*L,Y+dy*L);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(X+dx*L,Y+dy*L);ctx.lineTo(X+dx*L-dx*7*d-dy*4*d,Y+dy*L-dy*7*d+dx*4*d);ctx.lineTo(X+dx*L-dx*7*d+dy*4*d,Y+dy*L-dy*7*d-dx*4*d);ctx.closePath();ctx.fill();
+    ctx.globalAlpha=1;ctx.lineWidth=3*d;ctx.strokeStyle=col("--face");ctx.strokeText(Math.round(f.tws_kn),X-dy*10*d,Y+dx*10*d);ctx.fillStyle=col("--ink");ctx.fillText(Math.round(f.tws_kn),X-dy*10*d,Y+dx*10*d);
+  }
+  ctx.restore();
+}
+$("gribFile").onchange=function(e){
+  var f=e.target.files&&e.target.files[0];e.target.value="";if(!f||!window.MRGrib)return;gribMsg("Reading…");
+  f.arrayBuffer().then(function(b){var r=gribSet(b,f.name,true);if(r.skipped.length)gribMsg($("gribMsg").textContent+" Not read: "+r.skipped.slice(0,3).map(function(x){return (x.param?x.param+": ":"")+x.reason;}).join("; ")+".","ok");gribShow=true;save("gribOn",true);gribUi();if(view==="map"||view==="both")drawMap();})
+   .catch(function(er){gribMsg("Could not read "+f.name+": "+er.message,"err");});
+};
+$("gribDel").onclick=function(){gribWind=null;gribName="";idb("readwrite",function(st){return st.delete("grib");}).catch(function(){});gribUi();if(view==="map"||view==="both")drawMap();};
+$("gribBtn").onclick=function(){gribShow=!gribShow;save("gribOn",gribShow);gribUi();drawMap();};
+$("gribT").oninput=function(){gribT=+this.value;if(Math.abs(gribT-Date.now())<600000)gribT=null;gribUi();drawMap();};
+setInterval(function(){if(gribWind){try{if($("gribBar").hidden===false&&gribT==null)gribUi();}catch(e){}}},60000);
+window.addEventListener("load",function(){if(window.MRGrib)idb("readonly",function(st){return st.get("grib");}).then(function(r){if(r&&r.buf){try{gribSet(r.buf,r.name,false);}catch(e){gribMsg("The kept forecast could not be read: "+e.message,"err");}}}).catch(function(){});});   // the module scripts load after this one
+/* ---------- routing (routing.js): fastest route to the active mark, polar + tack cost + forecast wind ---------- */
+var routeShow=false,routeRes=null,routeTimer=0;
+function rtMsg(t,c){var m=$("rtMsg");if(m){m.textContent=t;m.className="msg "+(c||"");}}
+function routeInputs(){
+  var mk=markPos();if(!window.MRRouting)return {err:"The routing module is not loaded."};
+  if(!mk)return {err:"No active mark: set a course first."};if(!fin(S.lat))return {err:"No position yet."};
+  var bd=bearDist(S.lat,S.lon,mk.lat,mk.lon),tws=S.tws,twd=twdMean(60);if(!fin(twd))twd=S.twd;
+  var hasG=!!gribWind,measured=fin(twd)&&fin(tws),t0=Date.now();
+  if(!hasG&&!measured)return {err:"No wind: load a GRIB or wait for the instruments."};
+  var wind=function(t,la,lo){var f=hasG?MRGrib.sample(gribWind,la,lo,t):null;if(f)return {tws_kn:f.tws_kn,twd_deg:f.twd_deg};return measured&&(!hasG||t-t0<600000)?{tws_kn:tws,twd_deg:twd}:null;};
+  var stepMin=Math.max(1,Math.min(15,Math.round(bd.d/8*60/40)));
+  return {start:{lat:S.lat,lon:S.lon},dest:{lat:mk.lat,lon:mk.lon},t0:t0,wind:wind,polar:polarBsp,tackSec:tackCost(tws),stepMin:stepMin,headingStep:5,maxHours:Math.max(2,Math.min(48,bd.d/2+4)),arriveNm:Math.max(0.03,Math.min(0.2,bd.d/100)),
+    src:hasG?"forecast (GRIB) with the measured wind for the first 10 min":"measured wind held constant",distNm:bd.d};
+}
+function routeCompute(){
+  var o=routeInputs();if(o.err){routeRes=null;rtMsg(o.err,"err");return null;}
+  var r=MRRouting.route(o);r.src=o.src;r.t0=o.t0;routeRes=r;
+  var f=function(t){return new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});};
+  rtMsg(r.ok?"Route "+r.directNm.toFixed(1)+" nm direct, "+r.sailedNm.toFixed(1)+" nm sailed, "+r.tacks+" tack/gybe"+(r.tacks===1?"":"s")+", arrival "+f(r.eta)+" ("+(r.hours<1?Math.round(r.hours*60)+" min":r.hours.toFixed(1)+" h")+"). Wind: "+o.src+".":"No route: "+r.reason+".",r.ok?"ok":"err");
+  return r;
+}
+function drawRoute(ctx,col,d,sc,nm){
+  var p=routeRes.path;ctx.save();ctx.strokeStyle=col("--accent");ctx.lineWidth=3*d;ctx.setLineDash([8*d,5*d]);ctx.globalAlpha=0.9;ctx.beginPath();
+  p.forEach(function(q,i){var a=sc(nm(q.lat,q.lon));if(i)ctx.lineTo(a[0],a[1]);else ctx.moveTo(a[0],a[1]);});ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle=col("--accent");p.forEach(function(q,i){if(i&&i<p.length-1&&fin(p[i-1].twa)&&Math.sign(q.twa)!==Math.sign(p[i-1].twa)){var a=sc(nm(q.lat,q.lon));ctx.beginPath();ctx.arc(a[0],a[1],4*d,0,6.2832);ctx.fill();}});
+  var e=sc(nm(p[p.length-1].lat,p[p.length-1].lon));ctx.font="700 "+(13*d)+"px "+getComputedStyle(document.documentElement).getPropertyValue("--digits");ctx.textAlign="left";ctx.lineWidth=4*d;ctx.strokeStyle=col("--face");
+  var t=new Date(routeRes.eta).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})+" ("+(routeRes.hours<1?Math.round(routeRes.hours*60)+"′":routeRes.hours.toFixed(1)+"h")+")";
+  ctx.strokeText("ETA "+t,e[0]+10*d,e[1]-10*d);ctx.fillStyle=col("--accent");ctx.fillText("ETA "+t,e[0]+10*d,e[1]-10*d);ctx.restore();
+}
+function routeOn(on){routeShow=on;$("routeBtn").setAttribute("aria-pressed",on);clearInterval(routeTimer);if(on){routeCompute();routeTimer=setInterval(function(){if(routeShow){routeCompute();drawMap();}},120000);}drawMap();}
+$("routeBtn").onclick=function(){routeOn(!routeShow);};
+$("rtEns").onclick=function(){
+  var o=routeInputs();if(o.err){rtMsg(o.err,"err");return;}
+  var e=MRRouting.ensemble(Object.assign({},o,{dirErrors:[-15,0,15],speedFactors:[0.9,1,1.1]})),s=e.summary;
+  rtMsg(s.n?"Ensemble of "+s.of+" wind variations (direction ±15°, speed ±10%): arrival in "+s.min.toFixed(2)+" to "+s.max.toFixed(2)+" h, middle "+s.median.toFixed(2)+" h (10% of runs below "+s.p10.toFixed(2)+", 90% below "+s.p90.toFixed(2)+"). Wind: "+o.src+".":"No run reached the mark.",s.n?"ok":"err");
+};
+$("rtDep").onclick=function(){
+  var o=routeInputs();if(o.err){rtMsg(o.err,"err");return;}if(!gribWind){rtMsg("Departure planning needs a forecast: load a GRIB first.","err");return;}
+  var r=MRRouting.departureScan(Object.assign({},o,{everyMin:60,count:12,tackSec:o.tackSec})),f=function(t){return new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});};
+  rtMsg(r.best?"Best departure "+f(r.best.t0)+", arrival "+f(r.best.eta)+" ("+r.best.hours.toFixed(1)+" h). All: "+r.options.map(function(x){return f(x.t0)+(x.ok?" → "+x.hours.toFixed(1)+" h":" → no route");}).join("; ")+".":"No departure in the next 12 h reaches the mark with this forecast.",r.best?"ok":"err");
+};
+/* ---------- race documents (racedocs.js): read, confirm, keep offline ---------- */
+var rdDocs=load("racedocs",[]),rdCur=null;
+function rdMsg(t,c){var m=$("rdMsg");m.textContent=t;m.className="msg "+(c||"");}
+function rdSave(){try{localStorage.setItem(SP+"racedocs",JSON.stringify(rdDocs));}catch(e){rdMsg("The device is full: this document is not kept for offline use.","err");}}
+function rdShow(doc){
+  rdCur=doc;var h="",kinds={mark:"Positions",time:"Times",vhf:"VHF",limit:"Time limits",course:"Course"};
+  ["mark","time","vhf","limit","course"].forEach(function(k){
+    var it=doc.items.map(function(x,i){return {x:x,i:i};}).filter(function(o){return o.x.kind===k;});if(!it.length)return;
+    h+="<h4 style='margin:8px 0 2px'>"+kinds[k]+"</h4>"+it.map(function(o){var x=o.x,main=k==="mark"?esc(x.label||"MARK")+" — "+fmtCoord(x.lat,true)+" "+fmtCoord(x.lon,false):esc(x.label)+(x.value?" <b>"+esc(x.value)+"</b>":"");
+      return "<div style='font-size:13px'><label>"+(k==="mark"?"<input type='checkbox' data-i='"+o.i+"' checked> ":"")+main+"</label> <span style='opacity:.6'>line "+x.line+": "+esc(x.text)+"</span></div>";}).join("");
+  });
+  $("rdList").innerHTML=h||"<p>Nothing recognised in this document.</p>";$("rdActs").hidden=!doc.items.some(function(x){return x.kind==="mark";});
+}
+function rdKeep(name,items,lines,url){
+  var doc={name:name,t:Date.now(),items:items,excerpt:lines.join("\n").slice(0,20000),url:url||""};
+  rdDocs=rdDocs.filter(function(d){return d.name!==name;});rdDocs.unshift(doc);rdDocs=rdDocs.slice(0,6);rdSave();rdCache();rdShow(doc);
+  var n=items.filter(function(x){return x.kind==="mark";}).length;
+  rdMsg(name+": "+items.length+" item"+(items.length===1?"":"s")+" found"+(n?", "+n+" position"+(n===1?"":"s"):"")+". Check them against the document before using them.",items.length?"ok":"err");
+}
+function rdCache(){
+  var el=$("rdCache");if(!rdDocs.length){el.innerHTML="";return;}
+  el.innerHTML="<h4 style='margin:10px 0 2px'>Kept on this device</h4>"+rdDocs.map(function(d,i){return "<div class='row' style='font-size:13px'><span>"+esc(d.name)+" · "+new Date(d.t).toLocaleDateString()+" · "+d.items.length+" items"+(d.url?" · <span style='opacity:.6'>"+esc(d.url)+"</span>":"")+"</span><button class='btn' data-open='"+i+"'>Open</button><button class='btn' data-del='"+i+"'>Delete</button></div>";}).join("");
+}
+function rdLines(f){
+  if(/\.pdf$/i.test(f.name)||f.type==="application/pdf")return f.arrayBuffer().then(function(b){return pdfLines(new Uint8Array(b),inflateWeb);}).then(function(ls){return ls.map(function(x){return typeof x==="string"?x:x.text;});});   // pdfLines gives {page,y,text}
+  return f.text().then(function(t){return t.split(/\r?\n/);});
+}
+$("rdFile").onchange=function(e){
+  var fs=Array.prototype.slice.call(e.target.files||[]);e.target.value="";if(!fs.length||!window.MRRaceDocs)return;
+  rdMsg("Reading…");
+  fs.reduce(function(p,f){return p.then(function(){return rdLines(f).then(function(ls){ls=Array.prototype.slice.call(ls);
+    if(ls.join("").trim().length<20)throw new Error("no text (a scanned PDF?)");rdKeep(f.name,MRRaceDocs.extract(ls).items,ls);});}).catch(function(er){rdMsg("Could not read "+f.name+": "+er.message,"err");});},Promise.resolve());
+};
+$("rdFind").onclick=function(){
+  var ev=$("rdEvent").value.trim(),V=window.MRVoice;
+  if(!ev){rdMsg("Type the event name first.","err");return;}
+  if(!window.MRDocFinder||!V||!V.llmHasKey()){rdMsg("Add the assistant's API key in Settings > Voice first (Race assistant).","err");return;}
+  $("rdFind").disabled=true;rdMsg("Searching the web and reading the documents… this can take a minute or two.");
+  MRDocFinder.find({event:ev},{key:V.llmGetKey(),model:V.cfg.llmModel||undefined}).then(function(r){
+    var kinds={nor:"NoR",si:"SI",amendment:"Amendment",other:"Document"},n=0;
+    return r.documents.reduce(function(p,d){return p.then(function(){
+      var lines=d.pdf?(function(){var b=atob(d.pdf),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return pdfLines(u,inflateWeb).then(function(ls){return ls.map(function(x){return typeof x==="string"?x:x.text;});});})():Promise.resolve(String(d.text||"").split(/\r?\n/));
+      return lines.then(function(ls){if(ls.join("").trim().length<20)return;n++;rdKeep((kinds[d.kind]||"Document")+" · "+(d.title||d.url),MRRaceDocs.extract(ls).items,ls,d.url);});
+    }).catch(function(){});},Promise.resolve()).then(function(){
+      rdMsg(n?n+" document"+(n===1?"":"s")+" found and read for \""+ev+"\" ("+r.documents.map(function(d){return d.url;}).join(", ")+")."+(r.notes?" "+r.notes:"")+" Check the items against the source before using them.":"The documents found had no readable text.",n?"ok":"err");
+    });
+  }).catch(function(e){rdMsg(e.code==="none"?"Nothing found online for \""+ev+"\": "+e.message+". Open the document yourself with the file button.":e.code==="auth"?"The API key was not accepted.":e.code==="network"?"No connection.":"Could not search: "+e.message,"err");})
+   .then(function(){$("rdFind").disabled=false;});
+};
+$("rdRead").onclick=function(){
+  var t=$("rdPaste").value;if(!t.trim()||!window.MRRaceDocs){rdMsg("Paste some text first.","err");return;}
+  var ls=t.split(/\r?\n/);rdKeep("Pasted text "+new Date().toLocaleString(),MRRaceDocs.extract(ls).items,ls);
+};
+$("rdAdd").onclick=function(){
+  if(!rdCur)return;var seq=$("rdSeq").checked,n=0;
+  Array.prototype.forEach.call($("rdList").querySelectorAll("input[data-i]:checked"),function(c){var x=rdCur.items[+c.getAttribute("data-i")];if(x&&x.kind==="mark"){addMark(x.label,x.lat,x.lon,seq);n++;}});
+  saveCourse();renderCourse();rdMsg(n+" mark"+(n===1?"":"s")+" added to Course and marks.",n?"ok":"");
+};
+$("rdCache").onclick=function(e){
+  var o=e.target.getAttribute&&e.target.getAttribute("data-open"),d=e.target.getAttribute&&e.target.getAttribute("data-del");
+  if(o!=null){rdShow(rdDocs[+o]);rdMsg("Showing "+rdDocs[+o].name+" (kept copy).");}
+  if(d!=null){rdDocs.splice(+d,1);rdSave();rdCache();if(rdCur&&!rdDocs.includes(rdCur)){rdCur=null;$("rdList").innerHTML="";$("rdActs").hidden=true;}}
+};
+rdCache();
 $("crsClear").onclick=function(){if(!confirm("Clear all marks and the sequence?"))return;course.marks=[];course.seq=[];course.idx=0;saveCourse();renderCourse();};
 $("crsDemo").onclick=function(){
   if(!fin(S.lat)){crsMsg("No position yet.","err");return;}
@@ -2629,6 +2887,8 @@ $("bdAdd").onclick=function(){
 };
 $("crsBtn").onclick=function(){renderCourse();fillBdFrom();crsMsg("");bdMsg("");$("crsDlg").showModal();};
 $("crsClose").onclick=function(){$("crsDlg").close();};
+// Docs: the Race documents section of Course and marks, opened straight at its event field
+$("docsBtn").onclick=function(){renderCourse();fillBdFrom();crsMsg("");bdMsg("");$("crsDlg").showModal();setTimeout(function(){var e=$("rdEvent");e.scrollIntoView({block:"center"});e.focus();},50);};
 $("openCrs").onclick=function(){$("dlg").close();renderCourse();fillBdFrom();crsMsg("");bdMsg("");$("crsDlg").showModal();};
 renderCourse();
 
@@ -3978,7 +4238,7 @@ setPolar(P);
 
 /* ---------- boat profiles ---------- */
 var profiles=null,activeId=null,applying=false;
-var PKEYS=["polar","manv","bow","nmea","skurl","src","boat","calib"];
+var PKEYS=["polar","manv","bow","nmea","skurl","src","boat","calib","corr"];
 function newId(){return "b"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
 function saveProfiles(){try{localStorage.setItem(SP+"profiles",JSON.stringify(profiles));localStorage.setItem(SP+"profile",JSON.stringify(activeId));}catch(e){}syncPush();}
 function activeProf(){if(!profiles)return null;for(var i=0;i<profiles.length;i++)if(profiles[i].id===activeId)return profiles[i];return null;}
@@ -4023,7 +4283,7 @@ function applyProfile(id,quiet){
   applying=false;
   setPolar(d.polar||makeDemo());
   manv=d.manv?JSON.parse(JSON.stringify(d.manv)):{rate:8,tack:6,luff:2};
-  calib=d.calib?JSON.parse(JSON.stringify(d.calib)):{mans:[],beats:[]};calSeen={};renderCalib();
+  calib=d.calib?JSON.parse(JSON.stringify(d.calib)):{mans:[],beats:[]};calSeen={};corr=d.corr?JSON.parse(JSON.stringify(d.corr)):{k:1,off:0};plState=null;renderCalib();
   bowOff=d.bow||0;boatName=d.boat||p.name;
   var nm=d.nmea||{};$("nmProto").value=nm.proto||"tcp";$("nmHost").value=nm.host||"";$("nmPort").value=nm.port||"";$("skUrl").value=d.skurl||"";
   $("mRate").value=manv.rate;$("mTack").value=manv.tack;$("mLuff").value=manv.luff;$("bowIn").value=bowOff;$("boatIn").value=boatName;
@@ -4236,7 +4496,9 @@ function calStore(){return source==="sim"?calSim:calib;}
 function calPolar(){return {bsp:polarBsp,up:function(tws){var T=targets(tws);return {twa:T.up.twa,bsp:T.up.bsp};}};}
 function calPush(now){
   var h=fin(raw.hdg)?raw.hdg:S.hdg,b=fin(raw.bsp)?raw.bsp:S.bsp;if(!fin(h)||!fin(b))return;
-  calBuf.push({t:now/1000,hdg:h,bsp:b,twa:fin(raw.twa)?raw.twa:S.twa,twd:S.twd,tws:S.tws});
+  // the buffer holds the instrument values as they come (the correction taken out), so a measured factor never chases itself
+  var sg=fin(raw.sog)?raw.sog:S.sog,cg=fin(raw.cog)?raw.cog:S.cog;
+  calBuf.push({t:now/1000,hdg:wrap360(h-(corr.off||0)),bsp:b/(corr.k||1),bspc:b,hc:h,sog:sg,cog:cg,twa:fin(raw.twa)?raw.twa:S.twa,twd:S.twd,tws:S.tws});
   while(calBuf.length&&now/1000-calBuf[0].t>600)calBuf.shift();
 }
 function calLearn(){
@@ -4254,15 +4516,86 @@ function calLearn(){
     if(c.beats.some(function(x){return Math.abs(x.t-b.t)<20;}))return;
     c.beats.push(b);add++;
   });
+  if(window.MRSpeedCal&&source!=="sim"&&!(source==="gps")){
+    MRSpeedCal.runs(calBuf).forEach(function(r){
+      if(r.t+r.dur>now-5||r.t<b0+5)return;
+      if((c.runs=c.runs||[]).some(function(x){return Math.abs(x.t-r.t)<10;}))return;
+      c.runs.push(r);add++;
+    });
+    c.runs=(c.runs||[]).slice(-40);
+  }
+  if(window.MRPolar&&source!=="sim"&&source!=="gps"){
+    var st=plStore(),last=st.last||0,pts=calBuf.map(function(p){return {t:p.t,hdg:p.hdg,bsp:p.bspc,twa:p.twa,twd:p.twd,tws:p.tws};}),res2=MRPolar.steady(pts,PL_OPT,polarBsp);
+    var fresh=res2.points.filter(function(p){return p.t>last&&p.t<now-12;});
+    if(fresh.length){MRPolar.add(st.s,fresh,PL_OPT);st.last=fresh[fresh.length-1].t;plSave();plRender();}
+  }
   if(add){c.mans=c.mans.slice(-60);c.beats=c.beats.slice(-40);if(c===calib)save("calib",calib);renderCalib();}
 }
+
+/* ---------- speed and compass correction (speedcal.js), learned polar (polarlearn.js) ---------- */
+var PL_OPT={maxPerBin:150},plState=null;
+function plKey(){return "plearn_"+(activeId||"default");}
+function plStore(){if(!plState)plState=load(plKey(),null)||{s:MRPolar.emptyState(),last:0};return plState;}
+function plSave(){try{localStorage.setItem(SP+plKey(),JSON.stringify(plState));}catch(e){}}
+function speedSummary(){var c=calStore();return window.MRSpeedCal?MRSpeedCal.summarise(c.runs||[]):{summary:{n:0},pairs:[],runs:[]};}
+function renderSpeed(){
+  var o=$("spOut");if(!o)return;var r=speedSummary(),m=r.summary,c=calStore(),f=function(v,d){return fin(v)?(+v).toFixed(d):"–";};
+  var cur="Now applied: BSP × <b>"+f(corr.k||1,3)+"</b>, heading <b>"+((corr.off||0)>0?"+":"")+f(corr.off||0,1)+"°</b>.";
+  if(!m.n){o.innerHTML=(source==="sim"?"Not measured in the simulator. ":"No reciprocal pairs yet ("+((c.runs||[]).length)+" steady runs seen). ")+cur;o.className="msg";return;}
+  o.innerHTML="Measured: BSP factor <b>"+f(m.factor,3)+"</b>, heading offset (COG − HDG) <b>"+(m.offset>0?"+":"")+f(m.offset,1)+"°</b>, from "+m.n+" pair"+(m.n===1?"":"s")+", spread "+f(m.spread,3)+", current along track "+f(m.current,2)+" kn. "+
+    (m.ok?"<b>Usable.</b>":"<b>Not enough or too scattered: do not apply yet.</b>")+"<br>"+cur;
+  o.className="msg"+(m.ok?" ok":"");
+}
+function plTable(){return MRPolar.table(plStore().s,PL_OPT,polarBsp);}
+function plRender(){
+  var o=$("plOut"),g=$("plGrid");if(!o||!window.MRPolar)return;
+  var st=plStore().s,cov=MRPolar.coverage(st,PL_OPT);
+  if(!cov.binsTotal){o.textContent="Nothing learned yet: sail steady with the real instruments, or load a race CSV below.";g.innerHTML="";return;}
+  var tab=plTable(),ang=MRPolar.vmgAngles(tab).filter(function(v){return v.up&&v.up.source==="learned";}).slice(-5);
+  o.innerHTML="<b>"+cov.binsOk+"</b> of "+cov.binsTotal+" bins have "+cov.minN+" samples or more."+(ang.length?"<br>"+ang.map(function(v){var t=targets(v.tws).up;return "TWS "+v.tws+" kn: upwind learned "+v.up.twa.toFixed(1)+"° / "+v.up.bsp.toFixed(1)+" kn, reference "+t.twa.toFixed(0)+"° / "+t.bsp.toFixed(1)+" kn";}).join("<br>"):"");
+  var ts=[],as=[];cov.cells.forEach(function(c){if(ts.indexOf(c.tws)<0)ts.push(c.tws);if(as.indexOf(c.twa)<0)as.push(c.twa);});
+  ts.sort(function(a,b){return a-b;});as.sort(function(a,b){return a-b;});
+  var by={};cov.cells.forEach(function(c){by[c.tws+","+c.twa]=c;});
+  var h="<table style='border-collapse:collapse;font-size:11px'><tr><th>TWS \\ TWA</th>"+as.map(function(a){return "<th style='padding:1px 3px'>"+a+"</th>";}).join("")+"</tr>";
+  ts.forEach(function(w){h+="<tr><th style='padding:1px 4px'>"+w+"–"+(w+cov.twsStep)+"</th>"+as.map(function(a){var c=by[w+","+a];
+    return "<td style='padding:1px 3px;text-align:center;background:"+(c?"rgba(46,160,67,"+(0.15+0.6*Math.min(1,c.n/cov.minN)).toFixed(2)+")":"transparent")+"'>"+(c?c.n:"")+"</td>";}).join("")+"</tr>";});
+  g.innerHTML=h+"</table>";
+}
+function plPolar(){
+  var tab=plTable(),rows={};tab.forEach(function(r){if(fin(r.bsp))(rows[r.tws]=rows[r.tws]||[]).push(r);});
+  var tws=Object.keys(rows).map(Number).sort(function(a,b){return a-b;}).filter(function(w){return rows[w].some(function(r){return r.source==="learned";})&&rows[w].length>=5;});
+  if(tws.length<3)return null;
+  return {name:"Learned "+new Date().toISOString().slice(0,10),tws:tws,cols:tws.map(function(w){var c=rows[w].sort(function(a,b){return a.twa-b.twa;});return {a:c.map(function(r){return r.twa;}),v:c.map(function(r){return Math.round(r.bsp*100)/100;})};})};
+}
+function renderSpeedAll(){renderSpeed();plRender();}
+// returns "" when applied, else the reason (shown in the panel and spoken by the voice)
+function speedApply(){
+  var r=speedSummary(),m=r.summary,why="";
+  if(!m.n||!m.ok)why=m.n?"too few pairs or too scattered":"no reciprocal runs measured";
+  else if(m.factor<0.8||m.factor>1.2||Math.abs(m.offset)>15)why="the values are far out ("+m.factor+", "+m.offset+"°): check the instruments first";
+  if(why){$("spOut").className="msg err";$("spOut").innerHTML="Not applied: "+why+".<br>"+$("spOut").innerHTML;return why;}
+  // the measured factor is on the raw values (the buffer takes the old correction out), so it replaces the old one
+  corr={k:m.factor,off:m.offset};if(source!=="sim")save("corr",corr);renderSpeed();return "";
+}
+$("spApply").onclick=function(){speedApply();};
+$("spReset").onclick=function(){corr={k:1,off:0};save("corr",corr);renderSpeed();};
+$("plUse").onclick=function(){
+  var p=plPolar();if(!p){$("plOut").innerHTML="Not enough learned data yet (need 3 wind speeds with at least one bin of 20 samples).<br>"+$("plOut").innerHTML;return;}
+  if(!confirm("Replace the current polar with the learned one ("+p.tws.length+" wind speeds)? Bins without enough data keep the old polar. The old polar can be restored."))return;
+  save("polar_prev",P);setPolar(p);save("polar",p);$("polarIn").value=polarToText(p);plRender();$("plOut").innerHTML="Learned polar in use.<br>"+$("plOut").innerHTML;
+};
+$("plUndo").onclick=function(){var p=load("polar_prev",null);if(!p){$("plOut").innerHTML="No previous polar saved.<br>"+$("plOut").innerHTML;return;}setPolar(p);save("polar",p);$("polarIn").value=polarToText(p);$("plOut").innerHTML="Previous polar restored.<br>"+$("plOut").innerHTML;};
+$("plClear").onclick=function(){if(!confirm("Forget everything learned for this boat?"))return;plState={s:MRPolar.emptyState(),last:0};plSave();plRender();};
 function calSummary(c){c=c||calStore();return window.MRCalib?MRCalib.summarize(c.mans,c.beats):{};}
 function renderCalib(){
+  try{renderSpeedAll();}catch(e){}
   var o=$("calOut");if(!o)return;var c=calStore(),m=calSummary(c),parts=[],f=function(v,d){return fin(v)?(+v).toFixed(d==null?1:d):"–";};
   if(!c.mans.length&&!c.beats.length){o.textContent=source==="sim"?"Simulator: steer with Helm to try it (not saved).":"Nothing measured yet: sail with the instruments, or load a race CSV.";o.className="msg";return;}
   if(m.nRate)parts.push("Turn rate <b>"+f(fin(m.luffRate)?m.luffRate:m.rate)+"°/s</b> ("+m.nRate+" turns)");
   if(m.nLuff)parts.push("Luff loss <b>"+f(m.luffLoss)+" s</b> ("+m.nLuff+")");
   if(m.nTack)parts.push("Tack loss <b>"+f(m.tackLoss)+" s</b> ("+m.nTack+")");
+  if(m.nTackM&&fin(m.tackLossM))parts.push("Tack costs <b>"+f(m.tackLossM,0)+" m</b> to windward"+(fin(m.vdrop)?", speed drops <b>"+f(m.vdrop)+" kn</b>":""));
+  (m.bands||[]).forEach(function(b){if(b.n)parts.push("TWS "+b.lo+(b.hi>=99?"+":"–"+b.hi)+" kn: tack <b>"+f(b.tackLoss)+" s / "+f(b.tackLossM,0)+" m</b> ("+b.n+")");});
   if(fin(m.rec))parts.push("Back to 95% target after a tack in <b>"+f(m.rec,0)+" s</b>");
   if(m.nBeat)parts.push("Close-hauled <b>"+f(m.pct,0)+"%</b> of polar ("+m.nBeat+" beats)");
   if(m.nPairs)parts.push("TWD starboard − port <b>"+(m.twdTack>0?"+":"")+f(m.twdTack,0)+"°</b> ("+m.nPairs+" pairs)"+(Math.abs(m.twdTack)>=4&&m.nPairs>=2?" ⚠ check compass, AWA and leeway calibration":""));
@@ -4291,13 +4624,17 @@ function calCsv(text){
   calib.mans.sort(function(a,b){return a.t-b.t;});calib.beats.sort(function(a,b){return a.t-b.t;});
   calib.mans=calib.mans.slice(-60);calib.beats=calib.beats.slice(-40);save("calib",calib);renderCalib();
   var gaps=0;for(var i=1;i<pts.length;i++)if(pts[i].t-pts[i-1].t>8)gaps++;
-  return {mans:res.mans.length,beats:res.beats.length,sparse:gaps>pts.length*0.2};
+  var out={mans:res.mans.length,beats:res.beats.length,sparse:gaps>pts.length*0.2};
+  if(window.MRPolar){var st=plStore(),sp=MRPolar.steady(pts,PL_OPT,polarBsp);MRPolar.add(st.s,sp.points,PL_OPT);plSave();plRender();out.steady=sp.points.length;}
+  var G=ix("sog_kt"),K=ix("cog_deg");
+  if(window.MRSpeedCal&&G>=0&&K>=0){var sc=MRSpeedCal.analyse(rows.map(function(l){var c=l.split(",");return {t:Date.parse(c[T])/1000,hdg:+c[H],bsp:+c[B],sog:+c[G],cog:+c[K],twa:+c[A]};}).filter(function(p){return fin(p.t);}));out.speed=sc.summary;}
+  return out;
 }
 $("calApply").onclick=function(){var d=calApply();calMsg(d.length?"Applied: "+d.join(", ")+(source==="sim"?" (simulator, not saved)":"")+".":"Nothing measured yet to apply.",d.length?"ok":"");};
-$("calClear").onclick=function(){var c=calStore();c.mans=[];c.beats=[];calSeen={};if(c===calib)save("calib",calib);renderCalib();};
+$("calClear").onclick=function(){var c=calStore();c.mans=[];c.beats=[];c.runs=[];calSeen={};if(c===calib)save("calib",calib);renderCalib();};
 $("calGuide").onclick=function(){if(window.MRVoice)MRVoice.answer("calibrazione");};
 $("calCsv").onchange=function(e){var f=e.target.files[0];if(!f)return;var rd=new FileReader();
-  rd.onload=function(){try{var r=calCsv(rd.result);calMsg("Found "+r.mans+" manoeuvres and "+r.beats+" steady beats."+(r.sparse?" This log has many holes (screen off?): few manoeuvres can be measured.":""),"ok");}catch(err){calMsg("Could not read that file: "+err.message,"err");}e.target.value="";};
+  rd.onload=function(){try{var r=calCsv(rd.result);calMsg("Found "+r.mans+" manoeuvres and "+r.beats+" steady beats"+(r.steady!=null?", "+r.steady+" steady seconds added to the learned polar":"")+(r.speed&&r.speed.n?"; speed check in this log: factor "+r.speed.factor+", heading offset "+r.speed.offset+"° ("+r.speed.n+" pairs, for information: the log was recorded with the correction of that day)":"")+"."+(r.sparse?" This log has many holes (screen off?): few manoeuvres can be measured.":""),"ok");}catch(err){calMsg("Could not read that file: "+err.message,"err");}e.target.value="";};
   rd.readAsText(f);};
 function calMsg(t,cls){var o=$("calOut");renderCalib();o.innerHTML=t+"<br>"+o.innerHTML;if(cls)o.className="msg "+cls;}
 setInterval(function(){try{calLearn();}catch(e){}},5000);
@@ -4324,10 +4661,18 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
 })();
 </script>
 <script src="calib.js"></script>
+<script src="polarlearn.js"></script>
+<script src="speedcal.js"></script>
+<script src="grib.js"></script>
+<script src="routing.js"></script>
+<script src="marksimport.js"></script>
+<script src="racedocs.js"></script>
+<script src="docfinder.js"></script>
 <script src="target-tack.js"></script>
 <script src="targets.js"></script>
 <script src="coast-liguria.js"></script>
 <script src="voicepack.js"></script>
+<script src="llm.js"></script>
 <script src="voice.js"></script>
 <script>
 // voice settings and the mic button state (voice.js)
@@ -4341,11 +4686,16 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
   el("vcCount").onchange=function(){V.set("countdown",this.checked);};
   el("vcBurn").onchange=function(){V.set("burn",this.checked);};
   el("vcGo").onchange=function(){V.set("goCall",this.checked);};el("vcWake").checked=!!V.cfg.wake;el("vcLay").checked=V.cfg.layCall!==false;el("vcLay").onchange=function(){V.set("layCall",this.checked);};el("vcWake").onchange=function(){V.set("wake",this.checked);};el("vcTack").onchange=function(){V.set("tackCall",this.checked);};el("vcMine").onchange=function(){V.set("myVoice",this.checked);};
-  el("vcKey").value=V.cfg.claudeKey||"";el("vcKey").onchange=function(){V.set("claudeKey",this.value.trim());};el("vcKeyTest").onclick=function(){V.set("claudeKey",el("vcKey").value.trim());if(!V.cfg.claudeKey){el("vcMsg").textContent="Paste the key first.";return;}V.askClaude("Di' solo: Claude collegato, e il vento attuale se lo hai.");};
   el("vcUnit").onchange=function(){V.set("unit",this.value);if(view==="map"||view==="both")drawMap();};
   var packSt=function(j){el("vcMineSt").textContent=j?"("+Object.keys(j.files||{}).length+" pieces"+(j.made?", made "+j.made:"")+")":"(no voice pack in this app: make it on the Mac with scripts/voicepack-gen.py)";};
   V.st.onPack=packSt;
   el("vcLen").onchange=function(){var x=+this.value;if(x>2&&x<60)V.set("boatLen",x);};
+  var llmUi=function(){el("vcLlmBox").hidden=!V.cfg.llmOn;var l=V.latency();el("vcLat").textContent=l.n?"Answers so far: "+l.n+", median "+(l.median/1000).toFixed(1)+" s, slowest tenth "+(l.p90/1000).toFixed(1)+" s (from the question to the answer handed to the voice; last: "+(l.last.ms/1000).toFixed(1)+" s, "+l.last.rounds+" step"+(l.last.rounds===1?"":"s")+")."+"":"No answers measured yet.";};
+  el("vcLlm").checked=V.cfg.llmOn;el("vcLlmAll").checked=V.cfg.llmAll;el("vcLlmModel").value=V.cfg.llmModel||"";el("vcLlmKey").placeholder=V.llmHasKey()?"key saved (type to replace)":"sk-ant-…";llmUi();
+  el("vcLlm").onchange=function(){V.set("llmOn",this.checked);llmUi();};el("vcLlmAll").onchange=function(){V.set("llmAll",this.checked);};
+  el("vcLlmModel").onchange=function(){V.set("llmModel",this.value.trim());};
+  el("vcLlmKey").onchange=function(){V.llmSetKey(this.value.trim());this.value="";this.placeholder=V.llmHasKey()?"key saved (type to replace)":"sk-ant-…";};
+  el("vcAskGo").onclick=function(){var q=el("vcAsk").value.trim();if(!q)return;V.st.heardAt=0;V.set("llmOn",true);el("vcLlm").checked=true;var r=V.answer(q);Promise.resolve(r).then(function(){setTimeout(llmUi,300);});};
   var t0=0;
   V.st.onState=function(o){el("vMic").setAttribute("aria-pressed",o.listening||o.watching?"true":"false");if(o.listening){el("vcMsg").textContent="Listening… "+(o.heard||"");}};
   V.st.onSay=function(t){el("vcMsg").textContent=(V.st.heard?"« "+V.st.heard+" » → ":"")+t;};

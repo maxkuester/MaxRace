@@ -125,6 +125,14 @@ function startServer(opts) {
     // the Targets camera: its script, the tack estimate and the boat detector (vendor/, fetched by scripts/fetch-vendor.js)
     if (p === "/targets.js") return sendFile(res, path.join(o.root, "targets.js"));
     if (p === "/voice.js") return sendFile(res, path.join(o.root, "voice.js"));
+    if (p === "/marksimport.js") return sendFile(res, path.join(o.root, "marksimport.js"));
+    if (p === "/polarlearn.js") return sendFile(res, path.join(o.root, "polarlearn.js"));
+    if (p === "/speedcal.js") return sendFile(res, path.join(o.root, "speedcal.js"));
+    if (p === "/racedocs.js") return sendFile(res, path.join(o.root, "racedocs.js"));
+    if (p === "/llm.js") return sendFile(res, path.join(o.root, "llm.js"));
+    if (p === "/grib.js") return sendFile(res, path.join(o.root, "grib.js"));
+    if (p === "/routing.js") return sendFile(res, path.join(o.root, "routing.js"));
+    if (p === "/docfinder.js") return sendFile(res, path.join(o.root, "docfinder.js"));
     if (p === "/calib.js") return sendFile(res, path.join(o.root, "calib.js"));
     // the tactician's own voice (scripts/voicepack-gen.py): the player and its clips, when they are on this computer
     if (p === "/voicepack.js") return sendFile(res, path.join(o.root, "voicepack.js"));

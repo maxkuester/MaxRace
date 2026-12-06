@@ -13,6 +13,14 @@ fs.copyFileSync(path.join(root, "build", "icon.png"), path.join(out, "icon.png")
 fs.copyFileSync(path.join(root, "targets.js"), path.join(out, "targets.js"));
 fs.copyFileSync(path.join(root, "voice.js"), path.join(out, "voice.js"));
 fs.copyFileSync(path.join(root, "calib.js"), path.join(out, "calib.js"));
+fs.copyFileSync(path.join(root, "marksimport.js"), path.join(out, "marksimport.js"));
+fs.copyFileSync(path.join(root, "docfinder.js"), path.join(out, "docfinder.js"));
+fs.copyFileSync(path.join(root, "routing.js"), path.join(out, "routing.js"));
+fs.copyFileSync(path.join(root, "grib.js"), path.join(out, "grib.js"));
+fs.copyFileSync(path.join(root, "llm.js"), path.join(out, "llm.js"));
+fs.copyFileSync(path.join(root, "racedocs.js"), path.join(out, "racedocs.js"));
+fs.copyFileSync(path.join(root, "polarlearn.js"), path.join(out, "polarlearn.js"));
+fs.copyFileSync(path.join(root, "speedcal.js"), path.join(out, "speedcal.js"));
 fs.copyFileSync(path.join(root, "voicepack.js"), path.join(out, "voicepack.js"));
 fs.copyFileSync(path.join(root, "coast-liguria.js"), path.join(out, "coast-liguria.js"));
 // the tactician's own voice, made on this Mac (scripts/voicepack-gen.py); not in git, so CI builds go without it

@@ -143,7 +143,13 @@ public class MaxRacePlugin extends Plugin implements LocationListener, SensorEve
                 listen();
                 break;
             case "voiceOn":
-                break;      // the earphone button is not wired on Android yet
+                stem(b.optBoolean("on", false));
+                break;
+            case "wake":
+                wakeOn = b.optBoolean("on", false);
+                if (wakeOn && getPermissionState("mic") != PermissionState.GRANTED) { requestPermissionForAlias("mic", call, "wakePermission"); return; }
+                wake();
+                break;
             case "scan":
                 scanner.start();
                 break;
@@ -222,6 +228,107 @@ public class MaxRacePlugin extends Plugin implements LocationListener, SensorEve
             if (best != null) tts.setVoice(best);
         } catch (Exception e) { }
     }
+    // ---- earphone / glasses button: a tap (play/pause) starts listening, as the AirPods stem does on iPhone ----
+    // Android sends media buttons to the media session that played audio last, so while this is on MaxRace keeps a
+    // session "playing" a silent loop. Works with Bluetooth headsets and with Ray-Ban / Oakley Meta glasses (tap on the arm).
+    private android.media.session.MediaSession stemSession;
+    private android.media.AudioTrack silence;
+    private long stemLast = 0;
+    private void stem(boolean on) {
+        main.post(() -> {
+            if (!on) {
+                if (stemSession != null) { stemSession.setActive(false); stemSession.release(); stemSession = null; }
+                if (silence != null) { try { silence.stop(); } catch (Exception e) {} silence.release(); silence = null; }
+                return;
+            }
+            if (stemSession != null) return;
+            stemSession = new android.media.session.MediaSession(getContext(), "MaxRace");
+            stemSession.setCallback(new android.media.session.MediaSession.Callback() {
+                @Override public boolean onMediaButtonEvent(Intent intent) {
+                    android.view.KeyEvent k = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (k == null || k.getAction() != android.view.KeyEvent.ACTION_DOWN) return true;
+                    int c = k.getKeyCode();
+                    if (c == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || c == android.view.KeyEvent.KEYCODE_HEADSETHOOK
+                        || c == android.view.KeyEvent.KEYCODE_MEDIA_PLAY || c == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                        long now = System.currentTimeMillis();
+                        if (now - stemLast > 800) { stemLast = now; JSObject o = new JSObject(); o.put("stem", true); send("voiceState", o); }
+                    }
+                    return true;
+                }
+            });
+            stemSession.setPlaybackState(new android.media.session.PlaybackState.Builder()
+                .setActions(android.media.session.PlaybackState.ACTION_PLAY_PAUSE | android.media.session.PlaybackState.ACTION_PLAY | android.media.session.PlaybackState.ACTION_PAUSE)
+                .setState(android.media.session.PlaybackState.STATE_PLAYING, 0, 1f).build());
+            stemSession.setActive(true);
+            int sr = 8000, n = sr;   // one second of silence, looped
+            silence = new android.media.AudioTrack.Builder()
+                .setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setAudioFormat(new android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(android.media.AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build();
+            silence.write(new short[n], 0, n);
+            silence.setLoopPoints(0, n, -1);
+            silence.play();
+        });
+    }
+
+    // ---- "Ehi Max": an offline wake word (Vosk, small Italian model in assets/model-it). The microphone listens only
+    // for that phrase; when it hears it, it lets go of the microphone and the normal question listening starts. ----
+    private org.vosk.Model wakeModel;
+    private org.vosk.android.SpeechService wakeSvc;
+    private boolean wakeOn = false, wakeLoading = false, asking = false;
+    @PermissionCallback
+    private void wakePermission(PluginCall call) {
+        if (getPermissionState("mic") == PermissionState.GRANTED) wake();
+        else { JSObject o = new JSObject(); o.put("error", "Microfono non permesso: \"Ehi Max\" non può ascoltare."); send("voiceState", o); }
+    }
+    private void wake() {
+        main.post(() -> {
+            if (!wakeOn) { wakeStop(); return; }
+            if (wakeModel != null) { wakeStart(); return; }
+            if (wakeLoading) return;
+            wakeLoading = true;
+            org.vosk.android.StorageService.unpack(getContext(), "model-it", "model",
+                m -> main.post(() -> { wakeLoading = false; wakeModel = m; wakeStart(); }),
+                e -> main.post(() -> { wakeLoading = false; JSObject o = new JSObject(); o.put("error", "\"Ehi Max\" non parte: " + e.getMessage()); send("voiceState", o); }));
+        });
+    }
+    private void wakeStart() {
+        if (!wakeOn || wakeModel == null || wakeSvc != null || asking) return;
+        try {
+            org.vosk.Recognizer r = new org.vosk.Recognizer(wakeModel, 16000.0f, "[\"ehi max\", \"hey max\", \"ei max\", \"[unk]\"]");
+            wakeSvc = new org.vosk.android.SpeechService(r, 16000.0f);
+            wakeSvc.startListening(new org.vosk.android.RecognitionListener() {
+                private void check(String json) {
+                    if (json != null && json.matches("(?s).*\\b(ehi|hey|ei) max\\b.*")) main.post(() -> {
+                        if (wakeSvc == null) return;
+                        wakeStop();
+                        JSObject o = new JSObject(); o.put("stem", true); send("voiceState", o);
+                    });
+                }
+                @Override public void onPartialResult(String h) { check(h); }
+                @Override public void onResult(String h) { check(h); }
+                @Override public void onFinalResult(String h) { check(h); }
+                @Override public void onError(Exception e) { main.post(() -> { wakeStop(); main.postDelayed(MaxRacePlugin.this::wakeStart, 2000); }); }
+                @Override public void onTimeout() { main.post(() -> { wakeStop(); wakeStart(); }); }
+            });
+        } catch (Exception e) {
+            JSObject o = new JSObject(); o.put("error", "\"Ehi Max\" non parte: " + e.getMessage()); send("voiceState", o);
+        }
+    }
+    private void wakeStop() {
+        if (wakeSvc != null) { try { wakeSvc.stop(); wakeSvc.shutdown(); } catch (Exception e) {} wakeSvc = null; }
+    }
+
+    // listen through the Bluetooth headset / glasses microphone when one is connected (otherwise the phone's)
+    private void btMic(boolean on) {
+        if (Build.VERSION.SDK_INT < 31) return;
+        android.media.AudioManager am = (android.media.AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        if (!on) { am.clearCommunicationDevice(); return; }
+        for (android.media.AudioDeviceInfo d : am.getAvailableCommunicationDevices())
+            if (d.getType() == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO || d.getType() == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) { am.setCommunicationDevice(d); return; }
+    }
+
     private void listen() {
         main.post(() -> {
             if (!android.speech.SpeechRecognizer.isRecognitionAvailable(getContext())) {
@@ -233,6 +340,8 @@ public class MaxRacePlugin extends Plugin implements LocationListener, SensorEve
                 private void done(Bundle r) {
                     java.util.ArrayList<String> a = r != null ? r.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION) : null;
                     JSObject o = new JSObject(); o.put("text", a != null && !a.isEmpty() ? a.get(0) : ""); o.put("final", true); send("heard", o);
+                    btMic(false);
+                    asking = false; main.postDelayed(MaxRacePlugin.this::wakeStart, 1500);
                 }
                 @Override public void onResults(Bundle r) { done(r); }
                 @Override public void onError(int e) { done(null); }
@@ -252,6 +361,8 @@ public class MaxRacePlugin extends Plugin implements LocationListener, SensorEve
             i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "it-IT");
             i.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             i.putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            asking = true; wakeStop();
+            btMic(true);
             recognizer.startListening(i);
         });
     }

@@ -15,7 +15,7 @@ const os = require("os");
 const path = require("path");
 const scan = require("./scan");
 
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".woff2": "font/woff2", ".png": "image/png", ".json": "application/json", ".js": "text/javascript; charset=utf-8", ".m4a": "audio/mp4" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".woff2": "font/woff2", ".png": "image/png", ".json": "application/json", ".js": "text/javascript; charset=utf-8", ".m4a": "audio/mp4", ".mp4": "video/mp4" };
 
 function createSource(log) {
   const clients = new Set();
@@ -128,6 +128,7 @@ function startServer(opts) {
     if (p === "/calib.js") return sendFile(res, path.join(o.root, "calib.js"));
     // the tactician's own voice (scripts/voicepack-gen.py): the player and its clips, when they are on this computer
     if (p === "/voicepack.js") return sendFile(res, path.join(o.root, "voicepack.js"));
+    if (p === "/coast-liguria.js") return sendFile(res, path.join(o.root, "coast-liguria.js"));
     if (p.startsWith("/voicepack/")) {
       const f = path.normalize(path.join(o.root, p));
       if (!f.startsWith(path.join(o.root, "voicepack") + path.sep)) return json(res, { ok: false, error: "not found" }, 404);
@@ -137,6 +138,7 @@ function startServer(opts) {
     if (p.startsWith("/vendor/")) {
       const f = path.normalize(path.join(o.root, p));
       if (!f.startsWith(path.join(o.root, "vendor") + path.sep)) return json(res, { ok: false, error: "not found" }, 404);
+      if (/\.mp4$/i.test(f)) return sendRange(req, res, f);       // test videos for Targets (?tgsrc=): seekable
       return sendFile(res, f);
     }
     if (p.startsWith("/fonts/")) {
@@ -273,6 +275,19 @@ function startServer(opts) {
     });
   }
 
+  // a video the page can seek in (Range requests, 206), for the Targets test videos
+  function sendRange(req, res, file) {
+    fs.stat(file, (err, st) => {
+      if (err) return json(res, { ok: false, error: "not found" }, 404);
+      const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || "");
+      const head = { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Accept-Ranges": "bytes", "Cache-Control": "no-store" };
+      if (!m) { res.writeHead(200, Object.assign(head, { "Content-Length": st.size })); return fs.createReadStream(file).pipe(res); }
+      const a = m[1] ? +m[1] : 0, b = m[2] ? Math.min(+m[2], st.size - 1) : st.size - 1;
+      if (a > b || a >= st.size) { res.writeHead(416, { "Content-Range": "bytes */" + st.size }); return res.end(); }
+      res.writeHead(206, Object.assign(head, { "Content-Range": "bytes " + a + "-" + b + "/" + st.size, "Content-Length": b - a + 1 }));
+      fs.createReadStream(file, { start: a, end: b }).pipe(res);
+    });
+  }
   function sendFile(res, file) {
     fs.readFile(file, (err, data) => {
       if (err) return json(res, { ok: false, error: "not found" }, 404);

@@ -39,36 +39,72 @@ if ref:
     m.prepare_conditionals(ref, exaggeration=ex)
 print("model ready on", dev, "-", len(units), "pieces", flush=True)
 
-def take(text):
-    wav = m.generate(text, language_id="it", exaggeration=ex, cfg_weight=0.5, temperature=0.7).squeeze(0).cpu().numpy()
-    y, _ = librosa.effects.trim(wav, top_db=38)
-    return y
+def gen(text, temp=0.7):
+    wav = m.generate(text, language_id="it", exaggeration=ex, cfg_weight=0.5, temperature=temp).squeeze(0).cpu().numpy()
+    return wav
 
-t0 = time.time()
-for i, u in enumerate(units):
-    dst = os.path.join(OUT, u["f"])
-    if os.path.exists(dst) and not force and u["k"] in idx["files"]:
-        continue
-    # a short piece sometimes comes out with extra sounds: keep the take whose length fits the text best
-    expect = 0.25 + 0.065 * len(u["say"])
-    best = None
-    for attempt in range(3):
-        y = take(u["say"])
-        d = len(y) / m.sr
-        score = abs(d - expect) / expect
-        if best is None or score < best[0]:
-            best = (score, y)
-        if score < 0.6:
-            break
-    y = best[1]
-    y = y / max(1e-6, np.max(np.abs(y))) * 0.89                  # same loudness for every piece
+def pieces_of(wav, n):
+    """split a batch read aloud ("Uno. Due. Tre.") at its pauses; None if it does not give n pieces"""
+    iv = librosa.effects.split(wav, top_db=32, frame_length=1024, hop_length=256)
+    segs = []
+    for a, b in iv:                                   # pauses under 0.16 s are inside a piece, not between two
+        if segs and a - segs[-1][1] < 0.16 * m.sr:
+            segs[-1][1] = b
+        else:
+            segs.append([a, b])
+    segs = [s for s in segs if s[1] - s[0] > 0.08 * m.sr]
+    if len(segs) != n:
+        return None
+    pad = int(0.02 * m.sr)
+    return [wav[max(0, a - pad):b + pad] for a, b in segs]
+
+def save(u, y):
+    y = y / max(1e-6, np.max(np.abs(y))) * 0.89      # same loudness for every piece
     w = os.path.join(tmp, "c.wav")
     sf.write(w, y, m.sr)
-    subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "64000", w, dst], check=True)
+    subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "64000", w, os.path.join(OUT, u["f"])], check=True)
     idx["files"][u["k"]] = u["f"]
-    if i % 10 == 0:
-        json.dump(idx, open(idx_path, "w"), ensure_ascii=False, indent=0)
-    print("%3d/%d %5.1fs  %-40s %.2fs" % (i + 1, len(units), time.time() - t0, u["k"], len(y) / m.sr), flush=True)
+
+def plausible(u, y):
+    d = len(y) / m.sr
+    return d < 0.35 + 0.11 * len(u["say"]) and d > 0.03 * len(u["say"])
+
+todo = [u for u in units if force or u["k"] not in idx["files"] or not os.path.exists(os.path.join(OUT, u["f"]))]
+# short pieces in batches of up to 8 read as one sentence; the long ones (with commas, or many words) alone
+alone = [u for u in todo if "," in u["say"][:-1] or len(u["say"].split()) > 6]
+short = [u for u in todo if u not in alone]
+batches = [short[i:i + 8] for i in range(0, len(short), 8)] + [[u] for u in alone]
+t0 = time.time()
+done = 0
+while batches:
+    b = batches.pop(0)
+    text = " ".join(u["say"] for u in b)
+    got = None
+    for temp in (0.7, 0.6, 0.8):
+        wav = gen(text, temp)
+        if len(b) == 1:
+            y, _ = librosa.effects.trim(wav, top_db=32)
+            got = [y] if plausible(b[0], y) else None
+        else:
+            got = pieces_of(wav, len(b))
+            if got and not all(plausible(u, y) for u, y in zip(b, got)):
+                got = None
+        if got:
+            break
+    if not got:
+        if len(b) > 1:                                # split the batch and try the halves
+            h = len(b) // 2
+            batches[0:0] = [b[:h], b[h:]]
+            print("   split", [u["k"] for u in b], flush=True)
+            continue
+        y, _ = librosa.effects.trim(wav, top_db=32)    # alone and still odd: keep the last take
+        got = [y]
+        print("   check by ear:", b[0]["k"], flush=True)
+    for u, y in zip(b, got):
+        save(u, y)
+        done += 1
+    json.dump(idx, open(idx_path, "w"), ensure_ascii=False, indent=0)
+    print("%3d/%d %6.0fs  %s" % (done, len(todo), time.time() - t0, " | ".join("%s %.2fs" % (u["k"], len(y) / m.sr) for u, y in zip(b, got))), flush=True)
 idx["sr"] = m.sr
 idx["made"] = time.strftime("%Y-%m-%d %H:%M")
 json.dump(idx, open(idx_path, "w"), ensure_ascii=False, indent=0)

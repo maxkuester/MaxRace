@@ -485,7 +485,10 @@
     var TX = {}, bl = (window.MRVoice && window.MRVoice.cfg && window.MRVoice.cfg.boatLen) || 9.6;
     try { (window.MRT.tackCross ? window.MRT.tackCross() : []).forEach(function (c) { TX[c.id] = c; (c.camIds || []).forEach(function (ci) { TX[ci] = c; }); }); } catch (e) {}
     var cams = window.MRT.cam ? window.MRT.cam() : {};
-    st.last.forEach(function (T) {
+    // nearest first: when labels would overlap, the nearer boat keeps its numbers and the farther one only its box
+    var used = [];
+    function free(r) { for (var k = 0; k < used.length; k++) { var u = used[k]; if (r[0] < u[2] && r[2] > u[0] && r[1] < u[3] && r[3] > u[1]) return false; } used.push(r); return true; }
+    st.last.slice().sort(function (p, q) { return (p.dist || 1e9) - (q.dist || 1e9); }).forEach(function (T) {
       // the box glides to where the boat is; the numbers on screen move only for a real change (hysteresis)
       if (!T.dbox) T.dbox = T.box.slice();
       for (var i = 0; i < 4; i++) T.dbox[i] += (T.box[i] - T.dbox[i]) * 0.25;
@@ -497,6 +500,8 @@
       var L = hold("lead", T.lead, Math.max(2, Math.abs(T.lead || 0) * 0.04), qd), Dd = hold("dist", T.dist, Math.max(3, T.dist * 0.04), qd), Bb = hold("brg", T.brg, 1.5);
       var col = !fin(L) ? "#8ecbff" : L >= 0 ? "#3ddc84" : "#ff5b5b";
       g.strokeStyle = col; g.lineWidth = 3 * dpr; g.strokeRect(x, y, w, h);
+      var lw = 120 * dpr, cxl = x + w / 2;
+      if (!free([cxl - lw / 2, y - 52 * dpr, cxl + lw / 2, y]) ) return;   // labels of a nearer boat are there
       var lead = !fin(L) ? "?" : Math.abs(L) < 1 ? "pari" : (L >= 0 ? "+" : "−") + Math.abs(L) + " m";
       var tk = T.tack ? (T.tack === "stbd" ? " · S" : " · P") : "";
       g.textAlign = "center"; g.shadowColor = "#000"; g.shadowBlur = 4 * dpr;
@@ -505,7 +510,7 @@
       var mt = cams["C" + T.id] && cams["C" + T.id].match;            // the AIS boat it is, named from the entry list
       g.fillText((mt ? String(mt).slice(0, 16) : "T" + T.id) + " · " + Dd + " m" + (fin(Bb) ? " · " + ("00" + wrap360(Bb)).slice(-3) + "°" : "") + tk, x + w / 2, y - 8 * dpr);
       var c = TX["C" + T.id];
-      if (c) {
+      if (c && free([cxl - 50 * dpr, y + h + 4 * dpr, cxl + 50 * dpr, y + h + 30 * dpr])) {
         var Lm = hold("tack", c.margin, Math.max(3, c.err / 2)), close = Math.abs(Lm) < c.err, Ll = Math.abs(Lm) / bl;
         g.fillStyle = close ? "#f5b400" : Lm > 0 ? "#3ddc84" : "#ff5b5b"; g.font = "700 " + 22 * dpr + "px 'Barlow Condensed',sans-serif";
         var inM = window.MRVoice && window.MRVoice.cfg && window.MRVoice.cfg.unit === "m";
@@ -513,6 +518,94 @@
       }
       g.shadowBlur = 0;
     });
+    drawRadar(g, cw, ch, dpr, own, cam);
+  }
+
+  // ---------- radar: a band across the bottom of the view, wind always up, parity horizontal through us ----------
+  // As in the demos (demo/tools/render.swift, topView): the ladder lines at ±25/50/100 m (green where we are ahead,
+  // red where we are behind), distance ticks along parity, where the camera looks, and the boats: a full dot while in
+  // view, a ring for a minute after (it sails about like us), a triangle on the edge beyond the range.
+  var radarMem = {};
+  function drawRadar(g, cw, ch, dpr, own, cam) {
+    if (!fin(own.twd)) return;
+    var now = Date.now() / 1000, seen = {};
+    st.last.forEach(function (T) {
+      if (!fin(T.brg) || !fin(T.dist)) return;
+      seen[T.id] = 1;
+      radarMem[T.id] = { e: Math.sin(T.brg * D2R) * T.dist, n: Math.cos(T.brg * D2R) * T.dist, ahead: fin(T.lead) ? T.lead >= 0 : null, t: now };
+    });
+    Object.keys(radarMem).forEach(function (k) { if (now - radarMem[k].t > 60) delete radarMem[k]; });
+    var down = fin(own.twa) && Math.abs(own.twa) > 90;
+    // the band and its plot
+    var bandH = Math.round(ch * 0.36), y0 = ch - bandH - 6 * dpr, hdr = 30 * dpr;
+    var px = 8 * dpr, py = y0 + hdr, pw = cw - 16 * dpr, ph = bandH - hdr - 8 * dpr;
+    var cx = px + pw / 2, cy = py + ph / 2, halfH = ph / 2, halfW = pw / 2;
+    // range to the top and bottom edges: 150 m, or more when the nearest boats are farther
+    var ds = Object.keys(radarMem).map(function (k) { var m = radarMem[k]; return Math.hypot(m.e, m.n); }).sort(function (a, b) { return a - b; });
+    var near = ds.length ? ds[Math.min(1, ds.length - 1)] : 0;
+    var range = near > 600 ? 600 : near > 300 ? 300 : 150, k = halfH / range, T = own.twd * D2R;
+    var steps = range === 150 ? [25, 50, 100] : range === 300 ? [50, 100, 200] : [100, 200, 400];
+    function up(e, n) { return [e * Math.cos(T) - n * Math.sin(T), e * Math.sin(T) + n * Math.cos(T)]; }   // x right, y upwind
+    g.save();
+    g.fillStyle = "#000000c7"; g.fillRect(0, y0, cw, bandH + 6 * dpr);
+    g.strokeStyle = "#ffffff38"; g.lineWidth = 1.5 * dpr; g.strokeRect(px, py, pw, ph);
+    g.beginPath(); g.rect(px, py, pw, ph); g.clip();
+    // distance ticks along parity
+    var tick = steps[1], fs = 11 * dpr;
+    g.font = "500 " + fs + "px 'Barlow Condensed',sans-serif"; g.textAlign = "center"; g.fillStyle = "#ffffff80"; g.strokeStyle = "#ffffff59"; g.lineWidth = 1.5 * dpr;
+    for (var m = -range * 4; m <= range * 4; m += tick) {
+      var x = cx + m * k; if (!m || x < px + 8 * dpr || x > px + pw - 8 * dpr) continue;
+      g.beginPath(); g.moveTo(x, cy - 6 * dpr); g.lineTo(x, cy + 6 * dpr); g.stroke();
+      if (Math.round(Math.abs(m) / tick) % 2 === 0) g.fillText(Math.abs(m) + " m", x, cy + 18 * dpr);
+    }
+    // the ladder lines: above parity is upwind; upwind a boat up there is ahead of us (red), downwind it is behind (green)
+    g.textAlign = "left"; g.font = "600 " + 12 * dpr + "px 'Barlow Condensed',sans-serif";
+    steps.forEach(function (L) {
+      [1, -1].forEach(function (side) {
+        var y = cy - side * L * k, oursAhead = (side > 0) === down, col = oursAhead ? "#3ddc84" : "#ff5b5b";
+        g.strokeStyle = col + "8c"; g.lineWidth = 1.5 * dpr; g.setLineDash([8 * dpr, 7 * dpr]);
+        g.beginPath(); g.moveTo(px, y); g.lineTo(px + pw, y); g.stroke(); g.setLineDash([]);
+        g.fillStyle = col; g.fillText((oursAhead ? "+" : "−") + L + " m", px + 6 * dpr, y - 3 * dpr);
+      });
+    });
+    // parity through us, square to TWD
+    g.strokeStyle = "#fff"; g.lineWidth = 2.5 * dpr; g.setLineDash([12 * dpr, 7 * dpr]);
+    g.beginPath(); g.moveTo(px, cy); g.lineTo(px + pw, cy); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#fff"; g.font = "700 " + 13 * dpr + "px 'Barlow Condensed',sans-serif"; g.fillText("parità", px + 6 * dpr, cy - 4 * dpr);
+    // where the camera looks
+    if (fin(cam)) { var cv = up(Math.sin(cam * D2R) * range * 3, Math.cos(cam * D2R) * range * 3);
+      g.strokeStyle = "#4da3ffe6"; g.lineWidth = 2 * dpr; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + cv[0] * k, cy - cv[1] * k); g.stroke(); }
+    // the boats
+    var far = [];
+    Object.keys(radarMem).forEach(function (id) {
+      var mm = radarMem[id], p = up(mm.e, mm.n), x = p[0] * k, y = p[1] * k, d = Math.hypot(mm.e, mm.n), age = now - mm.t;
+      var col = mm.ahead == null ? "#8ecbff" : mm.ahead ? "#3ddc84" : "#ff5b5b";
+      g.globalAlpha = seen[id] ? 1 : Math.max(0.3, 1 - age / 60);
+      if (Math.abs(x) > halfW - 12 * dpr || Math.abs(y) > halfH - 12 * dpr) {
+        var f = Math.min((halfW - 14 * dpr) / Math.max(Math.abs(x), 1e-6), (halfH - 14 * dpr) / Math.max(Math.abs(y), 1e-6));
+        var ex = cx + x * f, ey = cy - y * f, h = Math.hypot(x, y), ux = x / h, uy = y / h;
+        g.fillStyle = col; g.beginPath(); g.moveTo(ex + ux * 10 * dpr, ey - uy * 10 * dpr); g.lineTo(ex - uy * 7 * dpr, ey - ux * 7 * dpr); g.lineTo(ex + uy * 7 * dpr, ey + ux * 7 * dpr); g.closePath(); g.fill();
+        far.push({ d: d, x: ex - ux * 34 * dpr, y: ey + uy * 20 * dpr });
+      } else {
+        g.beginPath(); g.arc(cx + x, cy - y, 7 * dpr, 0, 2 * Math.PI);
+        if (seen[id]) { g.fillStyle = col; g.fill(); } else { g.strokeStyle = col; g.lineWidth = 2.5 * dpr; g.stroke(); }
+      }
+    });
+    g.globalAlpha = 1; g.fillStyle = "#fff"; g.font = "600 " + 12 * dpr + "px 'Barlow Condensed',sans-serif"; g.textAlign = "center";
+    far.sort(function (a, b) { return a.d - b.d; }).slice(0, 3).forEach(function (f) { g.fillText(Math.round(f.d / 10) * 10 + " m", f.x, f.y); });
+    // our boat on parity, heading against the wind
+    var hh = ((fin(own.hdg) ? own.hdg : fin(own.cog) ? own.cog : own.twd) - own.twd) * D2R;
+    g.save(); g.translate(cx, cy); g.rotate(hh); g.fillStyle = "#fff";
+    g.beginPath(); g.moveTo(0, -14 * dpr); g.lineTo(6 * dpr, 8 * dpr); g.lineTo(-6 * dpr, 8 * dpr); g.closePath(); g.fill(); g.restore();
+    // the wind from the top edge
+    g.fillStyle = "#f5b400"; g.beginPath(); g.moveTo(cx, py + 20 * dpr); g.lineTo(cx - 8 * dpr, py + 4 * dpr); g.lineTo(cx + 8 * dpr, py + 4 * dpr); g.closePath(); g.fill();
+    g.restore();
+    // header of the band
+    g.textAlign = "left"; g.font = "700 " + 15 * dpr + "px 'Barlow Condensed',sans-serif";
+    g.fillStyle = "#f5b400"; g.fillText("TWD " + ("00" + Math.round(own.twd)).slice(-3) + "°", px + 4 * dpr, y0 + 21 * dpr);
+    if (fin(own.hdg)) { g.fillStyle = "#fff"; g.fillText("HDG " + ("00" + Math.round(own.hdg)).slice(-3) + "°", px + 80 * dpr, y0 + 21 * dpr); }
+    g.fillStyle = "#ffffffb3"; g.font = "500 " + 12 * dpr + "px 'Barlow Condensed',sans-serif"; g.textAlign = "right";
+    g.fillText("vento in alto · parità ⟂ TWD · " + range + " m al bordo", px + pw, y0 + 20 * dpr);
   }
 
   // ---------- open and close ----------
@@ -528,6 +621,16 @@
     if (isFinite(az0)) { st.az = az0; setInterval(function () { st.azAt = Date.now(); }, 200); }
     if (src) {
       var v0 = $("tgVid"); v0.src = src; v0.loop = true;
+      // ?tgcomp=compass.json: the phone compass of that video (scripts/phone-compass-sim.js), read at the video's time
+      var cf = q.get("tgcomp");
+      if (cf) fetch(cf).then(function (r) { return r.json(); }).then(function (c) {
+        cfg.align = c.align || 0;                                   // for this video only, not saved
+        setInterval(function () {
+          var t = v0.currentTime, P = c.pts, i = 0; while (i < P.length - 2 && P[i + 1].t < t) i++;
+          var a = P[i], b = P[i + 1] || a, f = b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0;
+          st.az = wrap360(a.mag + wrap180(b.mag - a.mag) * f); st.azAt = Date.now(); st.azSrc = "video";
+        }, 50);
+      });
       Promise.all([v0.play(), loadModel()]).then(function () { msg(""); loop(); requestAnimationFrame(draw); }).catch(function (e) { msg("Targets cannot start: " + e.message); });
       return;
     }

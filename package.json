@@ -35,6 +35,7 @@
       "voice.js",
       "calib.js",
       "voicepack.js",
+      "coast-liguria.js",
       "voicepack/**/*",
       "scripts/target-tack.js",
       "vendor/**",

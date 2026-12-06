@@ -6,3 +6,4 @@ native/www/
 # boat detector for Targets, fetched by scripts/fetch-vendor.js
 vendor/
 voicepack/
+native/android/app/src/main/assets/model-it/

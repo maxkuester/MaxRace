@@ -23,7 +23,7 @@
   function save(k, v) { try { localStorage.setItem("mrv." + k, JSON.stringify(v)); } catch (e) {} }
   var M = function () { return window.MRT; };
 
-  var cfg = { stem: load("stem", true), shifts: load("shifts", true), shiftDeg: load("shiftDeg", 5), countdown: load("countdown", true), burn: load("burn", true), goCall: load("goCall", true), tackCall: load("tackCall", true), myVoice: load("myVoice", true), unit: load("unit", "len"), boatLen: load("boatLen", 9.6) };
+  var cfg = { stem: load("stem", true), shifts: load("shifts", true), shiftDeg: load("shiftDeg", 5), countdown: load("countdown", true), burn: load("burn", true), goCall: load("goCall", true), tackCall: load("tackCall", true), myVoice: load("myVoice", true), unit: load("unit", "len"), boatLen: load("boatLen", 9.6), claudeKey: load("claudeKey", ""), wake: load("wake", false), layCall: load("layCall", true) };
   var st = { listening: false, watch: null, lastShift: 0, lastCd: null, onState: null, heard: "" };
 
   // ---------- speaking ----------
@@ -89,6 +89,7 @@
     var t = q.toLowerCase();
     if (/\b(stop|basta|zitto|silenzio|ferma)\b/.test(t)) { stopWatch(); hush(); if (st.cal) { clearInterval(st.cal.tick); st.cal = null; } say("Ok.", { flush: true }); return; }
     if (/ping|pinga|pingo|pinghiamo/.test(t)) return pingLine(/pin\b|boa|sinistra|pin$/.test(t.replace(/ping[a-z]*/g, "")) ? "pin" : "boat");
+    var mk = markCmd(t); if (mk) return placeMarkV(mk);
     if (/se vir|posso virare|possiamo virare|virando|viro e pass|se cambio mure|se cambiamo mure|virata pass/.test(t)) return tackAsk();
     if (/incroc|passo davanti|passiamo davanti|passo dietro|chi passa/.test(t)) return crossing(/sopra|sopravento/.test(t) ? "up" : /sotto|sottovento/.test(t) ? "down" : "all", true);
     if (/lay ?-?line|eye ?-?liner|liner|lain|leila|le linee|linee|virata|virare|viro|strambo|strambare/.test(t)) return laylines();
@@ -102,7 +103,90 @@
     if (/vento|rotaz|salto|ruota|gira|raffica|pressione/.test(t)) { var mm = t.match(/(\d+|un|uno|due|tre|quattro|cinque|sei|dieci)\s*minut/); return wind(mm ? word(mm[1]) : 2); }
     if (/boa|marca|mark|bearing/.test(t)) return mark();
     if (/velocit|target|polare|come andiamo|andiamo|vmg/.test(t)) return speed();
+    if (cfg.claudeKey) return askClaude(q);
     say("Non ho capito. Puoi chiedere: incroci, se viro, vento, linea, pinga comitato, boa, layline, velocità.");
+  }
+
+  // ---------- Claude: questions the commands above do not cover, answered from a snapshot of the live data ----------
+  // The key is the user's own Anthropic API key, kept only on this device (Settings > Voice). Plain fetch: the page has no
+  // bundler to load the SDK with. Needs internet (the phone's 4G/5G is enough); without it the commands above still work.
+  var CLAUDE_SYS = "Sei il tattico vocale di MaxRace a bordo di una barca a vela in regata. Rispondi in italiano, in una o due frasi brevi da dire ad alta voce, senza elenchi né simboli. " +
+    "Usa solo i numeri presenti nei dati che ricevi; se un dato manca dillo, non stimarlo e non inventarlo. Gradi interi, nodi con un decimale, distanze in metri arrotondate. " +
+    "Campi: angoli in gradi (twa/awa negativi = mure a sinistra), velocità in nodi, distanze in metri, tempi in secondi. hdgFromCog=true vuol dire che la prua è la COG del GPS (niente bussola); bspFromSog=true vuol dire che la velocità è la SOG del GPS (niente log).";
+  function r1(x) { return fin(x) ? Math.round(x * 10) / 10 : undefined; }
+  function snapshot() {
+    var m = M(), S = m.own(), o = { ora: new Date().toLocaleTimeString("it-IT") }, g = function (f) { try { return f(); } catch (e) { return undefined; } };
+    o.barca = {}; ["bsp", "sog", "cog", "hdg", "twd", "tws", "twa", "aws", "awa", "heel", "dtw", "btw"].forEach(function (k) { if (fin(S[k])) o.barca[k] = r1(S[k]); });
+    o.barca.hdgFromCog = !!g(function () { return m.hdgFromCog(); });
+    var zn = g(function () { return m.areaNear(); }); if (zn) o.zonaVietataPiuVicina = { nome: zn.name, distanzaM: Math.round(zn.dist), dentro: zn.inside };
+    o.barca.bspFromSog = !!g(function () { return m.bspFromSog(); });
+    var p = g(m.perfNow); if (fin(p)) o.barca.polarePercento = Math.round(p * 100);
+    var w2 = g(function () { return windNow(2); }), w5 = g(function () { return windNow(5); });
+    if (w2 && fin(w2.now)) o.vento = { twdOra: Math.round(w2.now), twsOra: r1(w2.tws), twd2minFa: fin(w2.then) ? Math.round(w2.then) : undefined, twd5minFa: w5 && fin(w5.then) ? Math.round(w5.then) : undefined, tws5minFa: w5 ? r1(w5.tws0) : undefined };
+    var r = g(m.cdRem); if (fin(r)) o.countdownSec = Math.round(r);
+    var si = g(m.startInfo);
+    if (si) o.partenza = { distanzaLineaM: Math.round(Math.abs(si.d * 1852)), oltreLaLinea: si.d > 0, secondiAllaLinea: fin(si.ttl) ? Math.round(si.ttl) : undefined,
+      lunghezzaLineaM: fin(si.len) ? Math.round(si.len * 1852) : undefined, estremoFavorito: si.fav === "pin" ? "pin" : si.fav ? "comitato" : undefined, vantaggioGradi: fin(si.biasDeg) ? Math.round(si.biasDeg) : undefined };
+    var li = g(m.layInfo);
+    if (li) o.layline = {}, ["port", "stbd"].forEach(function (k) { var x = li[k]; if (x) o.layline[k === "port" ? "mureSinistra" : "mureDritta"] = { superata: !!x.past, distanzaM: x.hit ? Math.round(x.d * 1852) : undefined, secondi: x.hit && x.spd > 0.3 ? Math.round(x.d / x.spd * 3600) : undefined, dopoVirata: x.mode !== "this tack" }; });
+    o.barcheVicine = (g(boats) || []).filter(function (b) { return fin(b.lat) && fin(S.lat); }).map(function (b) {
+      var kx = 111120 * Math.cos(S.lat * D2R), dx = (b.lon - S.lon) * kx, dy = (b.lat - S.lat) * 111120;
+      return { nome: b.named ? b.name : undefined, modello: b.model, distM: Math.round(Math.hypot(dx, dy)), bearing: Math.round(wrap360(Math.atan2(dx, dy) * R2D)), cog: fin(b.cog) ? Math.round(b.cog) : undefined, sog: r1(b.sog), fonte: b.src };
+    }).sort(function (a, b) { return a.distM - b.distM; }).slice(0, 8);
+    o.seViro = (g(m.tackCross) || []).slice(0, 5).map(function (c) { return { nome: c.named ? c.name : undefined, margineM: Math.round(c.margin), passi: c.margin >= 0 ? "davanti" : "dietro", traSec: Math.round(c.t) }; });
+    return JSON.stringify(o, function (k, v) { return typeof v === "number" && !isFinite(v) ? undefined : v; });
+  }
+  function askClaude(q) {
+    var ctl = new AbortController(), to = setTimeout(function () { ctl.abort(); }, 25000);
+    fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", signal: ctl.signal,
+      headers: { "content-type": "application/json", "x-api-key": cfg.claudeKey, "anthropic-version": "2023-06-01",
+        "anthropic-beta": "server-side-fallback-2026-07-01", "anthropic-dangerous-direct-browser-access": "true" },
+      body: JSON.stringify({ model: "claude-opus-5-5", max_tokens: 1024, output_config: { effort: "low" }, fallbacks: "default", system: CLAUDE_SYS,
+        messages: [{ role: "user", content: "Dati MaxRace ora:\n" + snapshot() + "\n\nDomanda del tattico: " + q }] })
+    }).then(function (res) {
+      return res.json().then(function (j) {
+        if (res.status === 401) throw new Error("La chiave di Claude non è valida.");
+        if (res.status === 429 || res.status >= 500) throw new Error("Claude è occupato, riprova tra poco.");
+        if (!res.ok) throw new Error("Claude ha dato errore " + res.status + ".");
+        if (j.stop_reason === "refusal") throw new Error("Claude non risponde a questa domanda.");
+        var t = (j.content || []).filter(function (b) { return b.type === "text"; }).map(function (b) { return b.text; }).join(" ").trim();
+        if (!t) throw new Error("Claude non ha risposto.");
+        say(t);
+      });
+    }).catch(function (e) { say(e && e.name === "AbortError" ? "Claude non risponde: rete lenta." : e && e.message && !/fetch|network|load/i.test(e.message) ? e.message : "Niente rete per Claude."); })
+      .then(function () { clearTimeout(to); });
+  }
+  // ---------- "metti la boa di bolina a 220 gradi, 0,8 miglia dal comitato" ----------
+  var NUMW = { uno: 1, un: 1, una: 1, due: 2, tre: 3, quattro: 4, cinque: 5, sei: 6, sette: 7, otto: 8, nove: 9, dieci: 10, zero: 0 };
+  function markCmd(t) {
+    if (!/\b(boa|boe|marca|bolina|poppa|sottovento|gate|cancello)\b/.test(t)) return null;
+    var u = " " + t.replace(/(\d)[,.](\d)/g, "$1.$2") + " ";
+    u = u.replace(/\b(zero|uno|un|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci) virgola (zero|uno|due|tre|quattro|cinque|sei|sette|otto|nove|\d)\b/g, function (a, x, y) { return NUMW[x] + "." + (NUMW[y] !== undefined ? NUMW[y] : y); });
+    u = u.replace(/(\d+) virgola (\d+)/g, "$1.$2").replace(/\bun miglio e mezzo\b/g, " 1.5 miglia").replace(/\bmezzo miglio\b/g, " 0.5 miglia")
+      .replace(/\b(un|uno|due|tre|quattro|cinque) mig/g, function (a, x) { return NUMW[x] + " mig"; }).replace(/(\d+(?:\.\d+)?) miglia e mezzo/g, function (a, x) { return (+x + 0.5) + " miglia"; });
+    var dm = u.match(/(\d+(?:\.\d+)?)\s*(miglia|miglio|nm|metri|m)\b/);
+    if (!dm) return null;
+    var nm = /^m/.test(dm[2]) && dm[2] !== "miglia" && dm[2] !== "miglio" ? +dm[1] / 1852 : +dm[1];
+    var rest = u.replace(dm[0], " ").replace(/\bboa (\d+)\b/, " "), bm = rest.match(/(\d{1,3}(?:\.\d+)?)\s*(gradi|grado|°)/) || rest.match(/\b(?:a|bearing|rilevamento|per)\s+(\d{1,3}(?:\.\d+)?)\b/);
+    var brg = bm ? +bm[1] : NaN, wind = false;
+    if (!fin(brg) && /vento|twd/.test(u)) { brg = M().own().twd; wind = true; }
+    if (!fin(brg) || brg > 360 || !(nm > 0) || nm > 20) return { bad: true, nm: nm, brg: brg };
+    var from = /comitato|giuria|barca giuria|\brc\b/.test(u) ? "rc" : /\bpin\b|barchetta|boa di partenza|pinne/.test(u) ? "pin" : /(centro|mezzo|met[aà]) (della )?linea/.test(u) ? "mid" : "boat";
+    var n = u.match(/\bboa (\d+)\b/), name = /bolina|sopravento/.test(u) ? "BOLINA" : /poppa|sottovento|gate|cancello/.test(u) ? "POPPA" : n ? "BOA " + n[1] : "BOA";
+    return { brg: brg, nm: nm, from: from, name: name, wind: wind, replace: /sposta|muovi|cambia/.test(u) };
+  }
+  function placeMarkV(c) {
+    if (c.bad) { say("Per la boa mi servono bearing e distanza, per esempio: boa di bolina a 220 gradi, zero virgola otto miglia dal comitato."); return; }
+    var m = M(); if (!m.placeMark) { say("Non posso posizionare boe da qui."); return; }
+    var r = m.placeMark(c), fromTxt = { rc: "dal comitato", pin: "dal pin", mid: "dal centro linea", boat: "da noi" }[c.from];
+    if (r.err === "nogps") { say("Non ho la nostra posizione GPS."); return; }
+    if (r.err === "noline") { say("La linea non è impostata: prima pinga comitato e pin."); return; }
+    if (r.err === "var") { say("Variazione magnetica non valida nelle impostazioni delle boe."); return; }
+    var d = c.nm * 1852, txt = "Boa " + r.name.toLowerCase() + (r.moved ? " spostata" : "") + " a " + deg(c.brg) + (r.mag ? " magnetici" : "") + (c.wind ? ", al vento" : "") + ", " + (d < 1000 ? metres(d) : n1(c.nm) + (Math.round(c.nm * 10) === 10 ? " miglio" : " miglia")) + " " + fromTxt;
+    if (r.active) txt += ". È la boa attiva";
+    if (r.me && c.from !== "boat") txt += ". Da noi " + metres(r.me.m) + " a " + deg(r.me.b);
+    say(txt + ".");
   }
   function word(x) { return { un: 1, uno: 1, due: 2, tre: 3, quattro: 4, cinque: 5, sei: 6, dieci: 10 }[x] || +x || 2; }
 
@@ -447,16 +531,43 @@
     say(txt + ".");
   }
 
-  setInterval(function () { try { shiftWatch(); twdTackWatch(); } catch (e) {} }, 5000);
+  // ---------- layline on this tack: the time to it every 2 minutes; under a minute "occhio alla layline" every 20 s ----------
+  var lay = { next: 0, near: 0, hit: false, key: "" };
+  function layWatch() {
+    if (!cfg.layCall) return;
+    var m = M(), r = m.cdRem && m.cdRem(); if (fin(r) && r > 0) return;        // not during the start sequence
+    var li = m.layInfo && m.layInfo(); if (!li) { lay.next = 0; return; }
+    var x = null, nm = "";
+    ["port", "stbd"].forEach(function (k) { var y = li[k]; if (y && y.mode === "this tack" && y.hit && !y.past) { x = y; nm = k === "port" ? "mure a sinistra" : "mure a dritta"; } });
+    var now = Date.now();
+    if (!x || !(x.spd > 0.5)) { lay.hit = false; return; }
+    var t = x.d / x.spd * 3600, key = nm;
+    if (key !== lay.key) { lay.key = key; lay.next = now + 15000; lay.hit = false; }   // new tack: first call after 15 s
+    if (t <= 8) { if (!lay.hit) { lay.hit = true; say("Layline! Puoi virare.", { flush: true }); } return; }
+    lay.hit = false;
+    if (t <= 60) { if (now - lay.near >= 20000) { lay.near = now; lay.next = now + 120000; say("Occhio alla layline: " + secs(t) + ".", { flush: true }); } return; }
+    if (now >= lay.next) { lay.next = now + 120000; say("Layline tra " + (t > 300 ? Math.round(t / 60) + " minuti" : secs(Math.round(t / 10) * 10)) + ", " + metres(x.d * 1852) + "."); }
+  }
+  // closed area (race notice / ordinance): warn under 200 m, again every minute while close
+  var areaLast = 0;
+  function areaWatch() {
+    var m = M(); if (!m.areaNear) return; var a = m.areaNear(); if (!a || a.dist > 200 || Date.now() - areaLast < 60000) return;
+    areaLast = Date.now();
+    say(a.inside ? "Attenzione: sei dentro la zona vietata!" : "Attenzione: zona vietata a " + metres(a.dist) + ".", { flush: true });
+  }
+  setInterval(function () { try { shiftWatch(); twdTackWatch(); areaWatch(); } catch (e) {} }, 5000);
   setInterval(function () { try { tackWatch(); } catch (e) {} }, 2000);
+  setInterval(function () { try { layWatch(); } catch (e) {} }, 1000);
   setInterval(function () { try { countdownWatch(); goWatch(); } catch (e) {} }, 250);
 
   // the earphone stem talks only when turned on (it makes MaxRace the "now playing" app)
   function stemOn(on) { var m = M(); if (m && m.native) m.nat({ cmd: "voiceOn", on: !!on }); }
+  // "Ehi Max": the phone listens for the phrase offline and then starts a question (Android)
+  function wakeOn(on) { var m = M(); if (m && m.native) m.nat({ cmd: "wake", on: !!on }); }
 
   window.MRVoice = {
-    listen: listen, say: say, answer: answer, goWatch: goWatch, goInfo: goInfo, tackAsk: tackAsk, tackWatch: tackWatch, calibrate: calibrate, cfg: cfg, st: st, stemOn: stemOn,
-    set: function (k, v) { cfg[k] = v; save(k, v); if (k === "stem") stemOn(v); },
-    init: function () { if (cfg.stem) stemOn(true); if (window.MRVoicePack) window.MRVoicePack.load("voicepack/").then(function (j) { if (st.onPack) st.onPack(j); }).catch(function () { if (st.onPack) st.onPack(null); }); }
+    listen: listen, say: say, answer: answer, markCmd: markCmd, askClaude: askClaude, snapshot: snapshot, goWatch: goWatch, goInfo: goInfo, tackAsk: tackAsk, tackWatch: tackWatch, calibrate: calibrate, cfg: cfg, st: st, stemOn: stemOn,
+    set: function (k, v) { cfg[k] = v; save(k, v); if (k === "stem") stemOn(v); if (k === "wake") wakeOn(v); },
+    init: function () { if (cfg.stem) stemOn(true); if (cfg.wake) wakeOn(true); if (window.MRVoicePack) window.MRVoicePack.load("voicepack/").then(function (j) { if (st.onPack) st.onPack(j); }).catch(function () { if (st.onPack) st.onPack(null); }); }
   };
 })();

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -205,6 +205,7 @@ dialog::backdrop{background:rgba(0,0,0,.7)}
 .vsw button[aria-pressed="true"]{color:#000}
 .mapview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.5fr);gap:6px;min-height:0}
 .mapbox{position:relative;min-height:0}
+html,body{touch-action:manipulation}   /* no double-tap zoom: the page never zooms, only the maps do (their own pinch) */
 .mapbox canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
 .mapctl{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:6px}
 .mapctl .btn{min-width:40px;min-height:40px;background:#000;border:1px solid var(--line);color:var(--ink);font-family:var(--num);font-weight:700;font-size:1.1rem}
@@ -436,6 +437,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <div class="mark" id="boatMark" hidden></div>
     <select id="boatSel" class="boatsel" aria-label="Boat"></select>
     <span class="pill sim" id="srcPill"><i></i><span id="srcText">Simulator</span></span>
+    <span class="pill err" id="logWarn" hidden title="Boat speed sensor">LOG 0 · vento da SOG</span>
     <span class="pill hide-sm" id="polarPill" title="Polar in use"><span id="polarText">Demo polar</span></span>
     <div class="seg vsw" role="group" aria-label="View"><button id="vInst" aria-pressed="true">Dash</button><button id="vMap" aria-pressed="false">Map</button><button id="vBoth" aria-pressed="false" title="Dash numbers and map together"><span class="lg">Dash+Map</span><span class="sm">D+M</span></button><button id="vStart" aria-pressed="false">Start</button><button id="vCam" aria-pressed="false" title="Targets: find the other boats with the phone camera">Cam</button><button id="vMic" aria-pressed="false" title="Ask MaxRace (or press the earphone stem)">🎙</button></div>
     <div class="spacer"></div>
@@ -815,16 +817,21 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
       <h3>Voice</h3>
       <p>Ask MaxRace in Italian with 🎙 or by pressing the earphone stem: "incrocio le barche sopra?", "il vento?", "pinga la comitato", "linea", "boa", "layline", "velocità", "stop". The answer comes in the earphones.</p>
       <div class="row" style="flex-wrap:wrap;gap:10px 18px">
-        <label><input type="checkbox" id="vcStem"> Earphone stem asks</label>
+        <label><input type="checkbox" id="vcStem"> Earphone stem asks (tap on headphones or glasses)</label>
+        <label id="vcWakeL"><input type="checkbox" id="vcWake"> Say "Ehi Max" to ask (Android, offline)</label>
         <label><input type="checkbox" id="vcShifts"> Say wind shifts over <input type="number" id="vcShiftDeg" min="2" max="20" style="width:52px"> °</label>
         <label><input type="checkbox" id="vcCount"> Say the start countdown</label>
         <label><input type="checkbox" id="vcBurn"> With the time to burn</label>
         <label><input type="checkbox" id="vcGo"> Call the luff to the line ("bolina tra 10… Bolina, ora!")</label>
         <label><input type="checkbox" id="vcMine"> Speak with the natural voice pack <span id="vcMineSt" style="color:var(--muted)"></span></label>
+        <label><input type="checkbox" id="vcLay"> Time to the layline every 2 min ("occhio alla layline" every 20 s in the last minute)</label>
         <label><input type="checkbox" id="vcTack"> Call when a tack starts to cross a boat ("Puoi virare: passi davanti a…")</label>
         <label>Margins in <select id="vcUnit"><option value="len">boat lengths</option><option value="m">metres</option></select></label>
         <label>Boat length <input type="number" id="vcLen" step="0.1" style="width:60px"> m</label>
       </div>
+      <h4 style="margin:14px 0 4px">Ask Claude</h4>
+      <p>Questions the commands above do not cover go to Claude with the live data (wind, speed, start, laylines, boats around), and the answer is spoken. Needs internet and your own Anthropic API key (console.anthropic.com › API Keys); it stays on this device. A few cents per question.</p>
+      <div class="row" style="gap:8px"><input type="password" id="vcKey" placeholder="sk-ant-…" autocomplete="off" style="flex:1;min-width:200px"><button class="btn" id="vcKeyTest">Test</button></div>
       <p>For a natural voice instead of the robotic one, download an Italian Premium or Enhanced voice once: iPhone Settings › Accessibility › Spoken Content › Voices › Italian (for example Federica Premium). MaxRace uses the best one installed by itself. On Android: Settings › Text-to-speech › Google › Install voice data › Italian.</p>
       <div class="msg" id="vcMsg"></div>
     </div>
@@ -940,6 +947,12 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
   <button id="helmTack">Tack</button>
 </div>
 <script>
+// iOS: a double tap or a pinch zoomed the whole page and it stayed stuck zoomed. The page never zooms; the maps (canvas,
+// touch-action:none) and the camera view keep their own pinch zoom.
+(function(){
+  var onMap=function(e){return e.target&&e.target.closest&&e.target.closest("canvas,video");};
+  ["gesturestart","gesturechange","gestureend"].forEach(function(n){document.addEventListener(n,function(e){if(!onMap(e))e.preventDefault();},{passive:false});});
+})();
 (function(){
 "use strict";
 // LOCAL: the page is served by the MaxRace app (or the bridge) on this machine, so it can reach the NMEA source directly
@@ -980,6 +993,42 @@ function makeDemo(){
 }
 var P=normPolar(load("polar",null)||makeDemo());
 var course=load("course",null)||{marks:[],seq:[],idx:0,auto:true,radius:100};
+// Areas closed to navigation (race notices, harbour-office ordinances): drawn on the map in red, spoken when close.
+// Built-in ones are added once; "until" is the last day they apply. Marks of known race areas are added once too (not to the sequence).
+var AREAS_PRESET=[{id:"cip2627-c03",name:"ZONA VIETATA (ordigno, Com. 03)",until:"2027-02-14",
+  pts:[[44+21.1470/60,8+34.2672/60],[44+20.6682/60,8+35.3281/60],[44+19.9518/60,8+34.2312/60],[44+20.6811/60,8+33.4046/60]]}];
+var MARKS_PRESET=[{n:"CIP BOA 1",lat:44+21.750/60,lon:8+38.364/60},{n:"CIP BOA 2",lat:44+19.700/60,lon:8+32.600/60}];
+var areas=load("areas",[]);
+(function seedRaceArea(){
+  var seen=load("areaSeen",{}),ch=false;
+  AREAS_PRESET.forEach(function(a){if(seen[a.id])return;seen[a.id]=1;if(!areas.some(function(x){return x.id===a.id;})){areas.push(JSON.parse(JSON.stringify(a)));ch=true;}});
+  MARKS_PRESET.forEach(function(m){if(seen[m.n])return;seen[m.n]=1;if(!course.marks.some(function(x){return x.name===m.n;})){course.marks.push({id:"m"+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:m.n,lat:m.lat,lon:m.lon});save("course",course);}});
+  save("areaSeen",seen);if(ch)save("areas",areas);
+})();
+// the coastline (coast-liguria.js, OpenStreetMap): decoded once into [lat,lon] lines with their bounding boxes
+var coastLines=null;
+function coast(){
+  if(coastLines||!window.MR_COAST)return coastLines||[];
+  coastLines=window.MR_COAST.lines.map(function(e){var pts=[],la=0,lo=0,b=[90,180,-90,-180];for(var i=0;i<e.length;i+=2){la+=e[i];lo+=e[i+1];var p=[la/1e5,lo/1e5];pts.push(p);
+    b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1]);}return {p:pts,b:b};});
+  return coastLines;
+}
+function liveAreas(){var t=new Date().toISOString().slice(0,10);return areas.filter(function(a){return !a.until||a.until>=t;});}
+// nearest closed area: distance in metres from (lat,lon) to its edge, 0 when inside
+function areaNear(lat,lon){
+  var best=null;
+  liveAreas().forEach(function(a){
+    var k=111120*Math.cos(lat*D2R),P=a.pts.map(function(p){return [(p[1]-lon)*k,(p[0]-lat)*111120];}),inside=false,dm=Infinity;
+    for(var i=0,j=P.length-1;i<P.length;j=i++){
+      var A=P[j],B=P[i];
+      if((A[1]>0)!==(B[1]>0)&&0<(B[0]-A[0])*(0-A[1])/(B[1]-A[1])+A[0])inside=!inside;
+      var vx=B[0]-A[0],vy=B[1]-A[1],t=Math.max(0,Math.min(1,-(A[0]*vx+A[1]*vy)/(vx*vx+vy*vy)));
+      dm=Math.min(dm,Math.hypot(A[0]+t*vx,A[1]+t*vy));
+    }
+    var d=inside?0:dm;if(!best||d<best.dist)best={name:a.name,dist:d,inside:inside};
+  });
+  return best;
+}
 var rnd={armed:false,min:Infinity};
 
 
@@ -1266,7 +1315,49 @@ function disconnectSK(){if(ws){ws.onclose=null;try{ws.close();}catch(e){}ws=null
 function setPill(kind,text){$("srcPill").className="pill "+kind;$("srcText").textContent=text;}
 
 var manualBtw=load("btw",null);
+// No compass on the bus (e.g. a chartplotter alone): heading falls back to COG while the boat moves, so TWD = COG + TWA.
+// Leeway and current make it a few degrees off; the HDG tile says "HDG (COG)" while this is in use.
+var clockT=null;function nowMs(){return clockT!=null?clockT:Date.now();}   // the log's time while a race log is replayed
+var hdgSeen=0,hdgFromCog=false,bspSeen=0,bspFromSog=false;
+// No log, or a paddlewheel that reads 0 while the GPS says we move: boat speed falls back to SOG (current makes it off).
+function sogSpeed(){
+  var was=bspFromSog;
+  bspFromSog=source!=="sim"&&source!=="gps"&&nowMs()-bspSeen>10000&&fin(raw.sog);
+  if(bspFromSog)raw.bsp=raw.sog;
+  if(bspFromSog!==was)document.querySelectorAll(".o-bsp .lbl").forEach(function(l){l.innerHTML=bspFromSog?"BSP (SOG) <small>kn</small>":"BSP <small>kn</small>";});
+}
+// Alarm: the speed log reads 0 (paddlewheel stuck or missing) while the GPS says we move, or the instruments' true wind is
+// exactly the apparent wind (worked out with boat speed 0). Shown in the header and spoken once, again every 10 minutes.
+var instT=null,logBadSince=0,logWarned=0;
+function logAlarm(){
+  if(clockT!=null)return;
+  var now=Date.now(),moving=fin(raw.sog)&&raw.sog>=2;
+  var sameWind=instT&&now-instT.t<5000&&fin(raw.awa)&&Math.abs(wrap180(instT.a-raw.awa))<0.6&&fin(raw.aws)&&Math.abs(instT.s-raw.aws)<0.25;
+  var zeroLog=now-bspSeen>10000;
+  var bad=source!=="sim"&&source!=="gps"&&moving&&(sameWind||zeroLog);
+  if(!bad){logBadSince=0;$("logWarn").hidden=true;return;}
+  if(!logBadSince)logBadSince=now;
+  if(now-logBadSince<10000)return;
+  $("logWarn").hidden=false;
+  if(now-logWarned>600000){logWarned=now;
+    var t=sameWind?"Attenzione: il vento vero degli strumenti è uguale all'apparente, il log segna zero. Calcolo il vento vero con la SOG.":"Attenzione: il log segna zero. Uso la SOG come velocità.";
+    if(window.MRVoice)window.MRVoice.say(t);toast("LOG 0: TWA/TWS calcolati con la SOG");}
+}
+// a value that stands in for a missing sensor is shown in brackets: (250°) heading from COG, (6.2) speed from SOG
+function hdgTxt(){return hdgFromCog&&fin(S.hdg)?"("+deg3(S.hdg)+")":deg3(S.hdg);}
+function bspTxt(){return bspFromSog&&fin(S.bsp)?"("+f1(S.bsp)+")":f1(S.bsp);}
+function gpsBr(t,on){return on&&t!=="--"?"("+t+")":t;}   // true wind from SOG, TWD from COG: in brackets too
+function cogHeading(){
+  var was=hdgFromCog;
+  hdgFromCog=source!=="sim"&&source!=="gps"&&nowMs()-hdgSeen>5000&&fin(raw.cog);
+  if(hdgFromCog&&fin(raw.sog)&&raw.sog>=1.2)raw.hdg=raw.cog;
+  if(hdgFromCog!==was)document.querySelectorAll(".tile.hdg .lbl,.o-hdg .lbl").forEach(function(l){l.textContent=hdgFromCog?"HDG (COG)":"HDG";});
+}
 function derive(){
+  sogSpeed();cogHeading();logAlarm();
+  // No log: the instruments' own "true" wind was worked out with boat speed 0 (a chartplotter alone gives TWA = AWA,
+  // TWS = AWS). Ignore it and compute true wind here from the apparent wind and SOG; TWD then from HDG (or COG) + TWA.
+  if(bspFromSog){raw._t=0;raw._d=0;}
   if(source!=="sim"&&!raw._b&&manualBtw!=null)raw.btw=manualBtw;
   if(source==="sim")return;
   if(!raw._b&&manualBtw==null&&fin(raw.lat)&&fin(raw.mlat))raw.btw=bearDist(raw.lat,raw.lon,raw.mlat,raw.mlon).b;
@@ -1382,12 +1473,12 @@ function colorSide(id,x){var e=$(id);e.classList.remove("p","s");if(fin(x))e.cla
 
 function render(now){
   var twa=S.twa, tws=S.tws;
-  $("v-tws").textContent=f1(tws);
-  $("v-twd").textContent=deg3(S.twd);
+  $("v-tws").textContent=gpsBr(f1(tws),bspFromSog);
+  $("v-twd").textContent=gpsBr(deg3(S.twd),bspFromSog||hdgFromCog);
   $("v-awa").textContent=sideAng(S.awa);colorSide("v-awa",S.awa);
-  $("v-twa").textContent=sideAng(twa);colorSide("v-twa",twa);
+  $("v-twa").textContent=gpsBr(sideAng(twa),bspFromSog);colorSide("v-twa",twa);
   $("v-aws").textContent=f1(S.aws);
-  $("v-hdg").textContent=deg3(S.hdg);$("v-cog").textContent=deg3(S.cog);$("v-sog").textContent=f1(S.sog);
+  $("v-hdg").textContent=hdgTxt();$("v-cog").textContent=deg3(S.cog);$("v-sog").textContent=f1(S.sog);
 
   if(fin(S.heel)){$("v-heel").textContent=Math.abs(S.heel).toFixed(0)+"°";$("heelSide").textContent=Math.abs(S.heel)<0.5?"Upright":(S.heel>0?"Stbd down":"Port down");}
 
@@ -1403,7 +1494,7 @@ function render(now){
     var flash=(now%10000)>=8000, ttwa="TWA <b>"+tg0.twa.toFixed(0)+"°</b>";
     $("t-bsp").classList.toggle("tgtmode",flash);$("t-vmg").classList.toggle("tgtmode",flash);
     $("l-bsp").textContent=flash?"TARGET BSP":"BSP";$("l-vmg").textContent=flash?"TARGET VMG":"VMG";
-    $("v-bsp").textContent=flash?tg0.bsp.toFixed(1):f1(S.bsp);
+    $("v-bsp").textContent=flash?tg0.bsp.toFixed(1):bspTxt();
     $("v-vmg").textContent=flash?tg0.vmg.toFixed(1):vmg.toFixed(1);
     $("s-bsp").innerHTML=flash?ttwa:(fin(bp)?"<b>"+(bp*100).toFixed(0)+"%</b> target":"--");
     $("s-vmg").innerHTML=flash?ttwa:(fin(vp)?"<b>"+(vp*100).toFixed(0)+"%</b> target":"--");
@@ -1498,17 +1589,17 @@ function layText(x){
   return {t:fin(x.spd)&&x.spd>0.3?fmtTime(x.d/x.spd*3600):"--",d:(x.d<10?x.d.toFixed(2):x.d.toFixed(1))+" nm",m:x.mode};
 }
 function renderMapNums(){
-  $("m-bsp").textContent=f1(S.bsp);perf("tm-bsp",perfNow());
+  $("m-bsp").textContent=bspTxt();perf("tm-bsp",perfNow());
   if(view==="both"){
-    $("m-twd").textContent=deg3(S.twd);$("m-shift").textContent=$("v-shift").textContent;
-    $("m-hdg").textContent=deg3(S.hdg);$("m-cog").textContent=deg3(S.cog);$("m-sog").textContent=f1(S.sog);
+    $("m-twd").textContent=gpsBr(deg3(S.twd),bspFromSog||hdgFromCog);$("m-shift").textContent=$("v-shift").textContent;
+    $("m-hdg").textContent=hdgTxt();$("m-cog").textContent=deg3(S.cog);$("m-sog").textContent=f1(S.sog);
     if(fin(S.heel)){$("m-heel").textContent=Math.abs(S.heel).toFixed(0)+"°";$("m-heelside").textContent=Math.abs(S.heel)<0.5?"Upright":(S.heel>0?"Stbd down":"Port down");}
     // VMG mirrors the dash tile: live value, % of target, target flashing in its place
     var tv=$("t-vmg");$("tm-vmg").className=tv.className;$("m-vmg").style.color=$("v-vmg").style.color;$("tm-vmg").closest(".tile").style.background=tv.closest(".tile").style.background;
     $("ml-vmg").textContent=$("l-vmg").textContent;$("m-vmg").textContent=$("v-vmg").textContent;$("ms-vmg").innerHTML=$("s-vmg").innerHTML;
   }
-  $("m-twa").textContent=sideAng(S.twa);colorSide("m-twa",S.twa);
-  $("m-tws").textContent=f1(S.tws);
+  $("m-twa").textContent=gpsBr(sideAng(S.twa),bspFromSog);colorSide("m-twa",S.twa);
+  $("m-tws").textContent=gpsBr(f1(S.tws),bspFromSog);
   $("m-vmc").textContent=f1(vmcNow());
   var o=dtwBtw();
   $("m-dtw").textContent=fin(o.d)?(o.d<10?o.d.toFixed(2):o.d.toFixed(1)):"--";
@@ -1558,6 +1649,30 @@ function drawMap(){
   for(var gx=gx0;gx<=gx1;gx+=step){var a=sc([gx,0]);ctx.moveTo(a[0],0);ctx.lineTo(a[0],H);}
   for(var gy=gy0;gy<=gy1;gy+=step){var b=sc([0,gy]);ctx.moveTo(0,b[1]);ctx.lineTo(W,b[1]);}
   ctx.stroke();
+  // the coast: a thin line, only the parts near the view
+  (function(){
+    var la0=lat0+(cy-H/2/s)/60,la1=lat0+(cy+H/2/s)/60,lo0=lon0+(cx-W/2/s)/(60*k),lo1=lon0+(cx+W/2/s)/(60*k);
+    ctx.strokeStyle=col("--muted");ctx.lineWidth=1.5*d;ctx.lineJoin="round";ctx.beginPath();
+    coast().forEach(function(c){
+      if(c.b[2]<la0||c.b[0]>la1||c.b[3]<lo0||c.b[1]>lo1)return;
+      c.p.forEach(function(p,i){var z=sc(nm(p[0],p[1]));if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});
+    });
+    ctx.stroke();
+    if(coastLines&&coastLines.length){ctx.fillStyle=col("--muted");ctx.font=(9*d)+"px Barlow, sans-serif";ctx.textAlign="right";ctx.fillText("Costa © OpenStreetMap",W-6*d,H-6*d);}
+  })();
+  // closed areas: red, hatched
+  liveAreas().forEach(function(a){
+    var q=a.pts.map(function(p){return sc(nm(p[0],p[1]));});
+    ctx.save();ctx.beginPath();q.forEach(function(z,i){if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});ctx.closePath();
+    ctx.fillStyle="rgba(227,36,43,0.18)";ctx.fill();ctx.clip();
+    ctx.strokeStyle="rgba(227,36,43,0.45)";ctx.lineWidth=1*d;ctx.beginPath();
+    var xs=q.map(function(z){return z[0];}),ys=q.map(function(z){return z[1];}),bx0=Math.min.apply(null,xs),bx1=Math.max.apply(null,xs),by0=Math.min.apply(null,ys),by1=Math.max.apply(null,ys);
+    for(var hx=bx0-(by1-by0);hx<bx1;hx+=8*d){ctx.moveTo(hx,by1);ctx.lineTo(hx+(by1-by0),by0);}
+    ctx.stroke();ctx.restore();
+    ctx.strokeStyle="#E3242B";ctx.lineWidth=2*d;ctx.beginPath();q.forEach(function(z,i){if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});ctx.closePath();ctx.stroke();
+    var mx=q.reduce(function(a2,z){return a2+z[0];},0)/q.length,my=q.reduce(function(a2,z){return a2+z[1];},0)/q.length;
+    ctx.fillStyle="#E3242B";ctx.font="700 "+(11*d)+"px Barlow, sans-serif";ctx.textAlign="center";ctx.fillText(a.name,mx,my);
+  });
   // the course: legs still to sail, all marks, rounding side
   var cl2=course.seq.map(function(l){var m=markById(l.id);return m?{m:m,side:l.side}:null;}).filter(Boolean);
   if(cl2.length){
@@ -2139,11 +2254,25 @@ window.MRN=Object.assign(window.MRN||{},{
 window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // a mark placed by the camera goes into Course and marks (not in the sequence: the tactician decides that)
   addMark:function(name,lat,lon){var id=addMark(name,lat,lon,false);saveCourse();renderCourse();return id;},
+  // a mark by bearing and distance from the boat, the committee boat, the pin or the line's middle (voice: "boa di bolina a 220, 0,8 miglia dal comitato").
+  // The bearing follows the True/Magnetic choice and variation saved in "Mark from bearing and distance". Goes into the sequence; active if none is.
+  placeMark:function(o){
+    var all=bdOrigins(),ref=all.filter(function(x){return x.k===o.from;})[0];
+    if(!ref)return {err:o.from==="boat"?"nogps":"noline"};
+    var mag=course.bdRef==="M",vr=parseVar(course.bdVar);if(mag&&!fin(vr))return {err:"var"};
+    var bt=wrap360(mag?o.brg+vr:o.brg),p=dest(ref.lat,ref.lon,bt,o.nm);
+    var dup=course.marks.filter(function(m){return m.name===String(o.name).toUpperCase().slice(0,20);})[0];
+    var id;if(dup&&o.replace){dup.lat=p.lat;dup.lon=p.lon;id=dup.id;}else id=addMark(o.name,p.lat,p.lon,true);
+    var noActive=!activeMark();if(noActive){var i=course.seq.map(function(l){return l.id;}).indexOf(id);if(i>=0)course.idx=i;}
+    saveCourse();renderCourse();applyCourse();
+    var me=fin(S.lat)?bearDist(S.lat,S.lon,p.lat,p.lon):null;
+    return {id:id,name:markById(id).name,trueBrg:bt,mag:mag,from:ref.n,active:activeMark()&&activeMark().id===id,moved:!!(dup&&o.replace),me:me?{b:me.b,m:me.d*1852}:null};
+  },
   moveMark:function(id,lat,lon){var m=markById(id);if(!m)return;m.lat=lat;m.lon=lon;saveCourse();renderCourse();},
   // for the voice (voice.js): what it reads out
   hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2184,6 +2313,15 @@ function readManWind(){
   var d=parseFloat(($("mwTwd").value||"").replace(",",".")),w=parseFloat(($("mwTws").value||"").replace(",","."));
   manWind.twd=isFinite(d)&&d>=0&&d<=360?wrap360(d):null;manWind.tws=isFinite(w)&&w>=0&&w<80?w:null;manWind.hdg=$("mwHdg").checked;save("manwind",manWind);
 }
+// GPS glitches: the B&G Vulcan sends an odd fix with SOG 183.3 kt (and other impossible values) now and then.
+// A speed over 30 kt, or one that jumps more than 6 kt from the last good one within 3 s, is dropped with its course.
+var gpsLast={v:NaN,t:0};
+function gpsOk(v){
+  if(!fin(v))return true;
+  var t=nowMs();
+  if(v>30||(fin(gpsLast.v)&&t-gpsLast.t<3000&&Math.abs(v-gpsLast.v)>6))return false;
+  gpsLast={v:v,t:t};return true;
+}
 function nmNum(x){var v=parseFloat(x);return isFinite(v)?v:NaN;}
 function nmLat(v,h){if(!v)return NaN;var d=Math.floor(v/100),m=v-d*100;return (d+m/60)*(h==="S"?-1:1);}
 function nmChecksum(line){
@@ -2191,7 +2329,7 @@ function nmChecksum(line){
   var c=0;for(var k=1;k<i;k++)c^=line.charCodeAt(k);
   return parseInt(line.slice(i+1,i+3),16)===c;
 }
-var aisParts={};
+var aisParts={},aisNames=load("aisNames",{}),aisNameT=0;
 function parseNMEA(line){
   line=line.trim().replace(/^\\[^\\]*\\/,"");   // some gateways put a tag block (\s:…\) in front of the sentence
   if(!/^[$!]/.test(line)||!nmChecksum(line))return;
@@ -2201,15 +2339,15 @@ function parseNMEA(line){
   var kn=function(v,u){return u==="M"?v*KN:u==="K"?v/1.852:v;};
   switch(id){
     case "MWV":{var a=nmNum(f[1]),sp=kn(nmNum(f[3]),f[4]);if(f[5]!=="A")break;
-      if(f[2]==="R"){raw.awa=wrap180(a);raw.aws=sp;}else if(f[2]==="T"){raw.twa=wrap180(a);raw.tws=sp;raw._t=1;}break;}
+      if(f[2]==="R"){raw.awa=wrap180(a);raw.aws=sp;}else if(f[2]==="T"){raw.twa=wrap180(a);raw.tws=sp;raw._t=1;instT={a:wrap180(a),s:sp,t:nowMs()};}break;}
     case "MWD":{var d=nmNum(f[1]);if(fin(d)){raw.twd=wrap360(d);raw._d=1;}var w=nmNum(f[5]);if(fin(w))raw.tws=w;break;}
-    case "VHW":{var b=nmNum(f[5]);if(fin(b))raw.bsp=b;var ht=nmNum(f[1]);if(fin(ht)&&!raw._h){raw.hdg=ht;}break;}
-    case "HDT":{var h=nmNum(f[1]);if(fin(h)){raw.hdg=h;raw._h=1;}break;}
-    case "HDG":{var hm=nmNum(f[1]),vr=nmNum(f[4]);if(fin(hm)&&!raw._h){raw.hdg=wrap360(hm+(fin(vr)?(f[5]==="W"?-vr:vr):0));}break;}
-    case "HDM":{var h2=nmNum(f[1]);if(fin(h2)&&!raw._h)raw.hdg=h2;break;}
-    case "VTG":{var c=nmNum(f[1]),so=nmNum(f[5]);if(fin(c))raw.cog=c;if(fin(so))raw.sog=so;break;}
+    case "VHW":{var b=nmNum(f[5]);if(fin(b)){raw.bsp=b;if(b>=0.3||!(raw.sog>=1.5))bspSeen=nowMs();}var ht=nmNum(f[1]);if(fin(ht)&&!raw._h){raw.hdg=ht;hdgSeen=nowMs();}break;}
+    case "HDT":{var h=nmNum(f[1]);if(fin(h)){raw.hdg=h;raw._h=1;hdgSeen=nowMs();}break;}
+    case "HDG":{var hm=nmNum(f[1]),vr=nmNum(f[4]);if(fin(hm)&&!raw._h){raw.hdg=wrap360(hm+(fin(vr)?(f[5]==="W"?-vr:vr):0));hdgSeen=nowMs();}break;}
+    case "HDM":{var h2=nmNum(f[1]);if(fin(h2)&&!raw._h){raw.hdg=h2;hdgSeen=nowMs();}break;}
+    case "VTG":{var c=nmNum(f[1]),so=nmNum(f[5]);if(!gpsOk(so))break;if(fin(c))raw.cog=c;if(fin(so))raw.sog=so;break;}
     case "RMC":{if(f[2]!=="A")break;var la=nmLat(nmNum(f[3]),f[4]),lo=nmLat(nmNum(f[5]),f[6]);if(fin(la)){raw.lat=la;raw.lon=lo;}
-      var s2=nmNum(f[7]),c2=nmNum(f[8]);if(fin(s2))raw.sog=s2;if(fin(c2))raw.cog=c2;break;}
+      var s2=nmNum(f[7]),c2=nmNum(f[8]);if(!gpsOk(s2))break;if(fin(s2))raw.sog=s2;if(fin(c2))raw.cog=c2;break;}
     case "GGA":{if(f[6]==="0"||f[6]==="")break;var la3=nmLat(nmNum(f[2]),f[3]),lo3=nmLat(nmNum(f[4]),f[5]);if(fin(la3)&&fin(lo3)){raw.lat=la3;raw.lon=lo3;}break;}
     case "VWR":{var aw=nmNum(f[1]),ws=nmNum(f[3]);if(fin(aw)){raw.awa=f[2]==="L"?-aw:aw;}if(fin(ws))raw.aws=ws;else{var wm=nmNum(f[5]);if(fin(wm))raw.aws=wm*KN;}break;}
     case "VWT":{var tw=nmNum(f[1]),ts=nmNum(f[3]);if(fin(tw)&&fin(ts)){raw.twa=f[2]==="L"?-tw:tw;raw.tws=ts;raw._t=1;}break;}
@@ -2228,7 +2366,7 @@ function aisSentence(f){
   var u=function(s,l){return parseInt(bits.substr(s,l),2);};
   var sgn=function(s,l){var x=u(s,l);return x>=Math.pow(2,l-1)?x-Math.pow(2,l):x;};
   var txt=function(s,l){var o="";for(var j=0;j<l;j+=6){var c=u(s+j,6);o+=String.fromCharCode(c<32?c+64:c);}return o.replace(/[@\s]+$/,"").trim();};
-  var type=u(0,6),mmsi=String(u(8,30)),key="ais:"+mmsi,a=ais[key]||(ais[key]={mmsi:mmsi,name:null});
+  var type=u(0,6),mmsi=String(u(8,30)),key="ais:"+mmsi,a=ais[key]||(ais[key]={mmsi:mmsi,name:aisNames[mmsi]||null});
   var pos=function(lonB,latB,sogB,cogB,hdgB){
     var lo=sgn(lonB,28)/600000,la=sgn(latB,27)/600000;if(Math.abs(lo)>180||Math.abs(la)>90)return;
     a.lat=la;a.lon=lo;a.t=Date.now();var sg=u(sogB,10),cg=u(cogB,12),hd=u(hdgB,9);
@@ -2239,6 +2377,8 @@ function aisSentence(f){
   else if(type===19){pos(57,85,46,112,124);a.name=txt(143,120)||a.name;}
   else if(type===5&&bits.length>=232)a.name=txt(112,120)||a.name;
   else if(type===24&&u(38,2)===0)a.name=txt(40,120)||a.name;
+  // names arrive only every few minutes (static data): remember each one, so the list and the map show it at once next time
+  if(a.name&&aisNames[mmsi]!==a.name){aisNames[mmsi]=a.name;clearTimeout(aisNameT);aisNameT=setTimeout(function(){save("aisNames",aisNames);},5000);}
 }
 
 
@@ -2507,8 +2647,9 @@ function renderAis(){
     return {id:aisId(k,a),name:(e&&e.name)||a.name||"",model:e?e.model:"",sail:e?e.sail:"",mmsi:a.mmsi||"",d:dd,age:fin(a.t)?(now-a.t)/1000:NaN};});
   // boats selected earlier but not received now stay listed, so the selection is not lost
   aisCfg.sel.forEach(function(id){if(!rows.some(function(r){return r.id===id;}))rows.push({id:id,name:aisCfg.names[id]||"",mmsi:id,d:NaN,age:NaN,gone:true});});
-  // stable order by name, so the list does not jump while ticking boats
-  rows.sort(function(x,y){return (x.name||"~"+x.mmsi).localeCompare(y.name||"~"+y.mmsi);});
+  // nearest first; boats without a position and the ones not received now at the bottom (the list holds still while
+  // the pointer is on it, so ticking does not chase a moving row)
+  rows.sort(function(x,y){var dx=x.gone?1e9:fin(x.d)?x.d:1e8,dy=y.gone?1e9:fin(y.d)?y.d:1e8;return dx-dy||(x.name||"~"+x.mmsi).localeCompare(y.name||"~"+y.mmsi);});
   $("aisList").innerHTML=rows.length?rows.map(function(r){
     var on=aisCfg.sel.indexOf(r.id)>=0;
     return '<li'+(on?' class="on"':'')+'><label class="aisrow"><input type="checkbox" data-id="'+esc(r.id)+'"'+(on?' checked':'')+'><b>'+esc(r.name||("MMSI "+r.mmsi))+'</b>'+(r.model||r.sail?' <span>'+esc([r.model,r.sail].filter(Boolean).join(" · "))+'</span>':'')+'</label>'+
@@ -2935,23 +3076,23 @@ function recPoint(rel){
 }
 // replays the log through the same parsing and smoothing as the live page (every 250 ms, a point every 2 s)
 function natLogPts(r,lines){
-  var keepRaw=raw,keepS=S,pts=[],next=null,lastP=-1e9,gps=r.src==="gps";
-  raw={};S={};
+  var keepRaw=raw,keepS=S,pts=[],next=null,lastP=-1e9,gps=r.src==="gps",keepSeen=[hdgSeen,bspSeen,hdgFromCog,bspFromSog,instT];
+  raw={};S={};hdgSeen=0;bspSeen=0;instT=null;var keepGps=gpsLast;gpsLast={v:NaN,t:0};
   try{
     for(var i=0;i<lines.length;i++){
       var l=lines[i],tab=l.indexOf("\t"),t=+l.slice(0,tab),p=l.slice(tab+1);
       if(!(tab>0&&t>=r.t0-60000&&t<=r.t1))continue;
       if(next==null||t-next>10000)next=t;      // no data for a while: no made-up points across the hole
       while(next<=t){
-        derive();smooth();
+        clockT=next;derive();smooth();
         if(next>=r.t0&&next-lastP>=2000&&fin(S.lat)&&fin(S.lon)){pts.push(recPoint(next-r.t0));lastP=next;}
         next+=250;
       }
       var c=p.charAt(0);
       if(c==="{"){if(gps)try{var g=JSON.parse(p);if(fin(g.lat)&&fin(g.lon))gpsRaw(g);}catch(e){}}
-      else if(c==="$"&&!gps)parseNMEA(p);
+      else if(c==="$"&&!gps){clockT=t;parseNMEA(p);}
     }
-  }finally{raw=keepRaw;S=keepS;}
+  }finally{raw=keepRaw;S=keepS;clockT=null;hdgSeen=keepSeen[0];bspSeen=keepSeen[1];hdgFromCog=keepSeen[2];bspFromSog=keepSeen[3];instT=keepSeen[4];gpsLast=keepGps;}
   return pts;
 }
 // the page's own points stay; the log's points go where the page has none (screen off, app in the background)
@@ -3087,6 +3228,7 @@ function renderRaces(){
     return '<li><b>'+esc(raceName(x))+'</b><span>'+Math.round((x.t1-x.t0)/60000)+' min</span>'+
       '<button class="btn primary" data-a="rep" data-id="'+x.id+'">Report</button>'+
       (dl?'<button class="btn" data-a="csv" data-id="'+x.id+'">CSV</button><button class="btn" data-a="gpx" data-id="'+x.id+'">GPX</button>':'')+
+      (NATIVE?'<button class="btn" data-a="recalc" data-id="'+x.id+'" title="Rebuild points, CSV, GPX and report from the app\'s NMEA log with the current calculations">Ricalcola</button>':'')+
       '<button class="btn" data-a="del" data-id="'+x.id+'" aria-label="Delete">✕</button></li>';
   }).join(""):'<li class="empty">No races yet. Recording starts by itself at the start gun, or with "Start recording now".</li>';
 }
@@ -3500,6 +3642,19 @@ $("raceList").onclick=function(e){
   if(a==="rep")openReport(r);
   if(a==="csv")download(fileBase(r)+".csv",raceCsv(r),"text/csv");
   if(a==="gpx")download(fileBase(r)+".gpx",raceGpx(r),"application/gpx+xml");
+  // rebuild the race from the app's full NMEA log with today's calculations (true wind from SOG when the log read 0, …)
+  if(a==="recalc"){
+    var folder=r.nat||fileBase(r);rcMsg("Ricalcolo dal log NMEA…");b.disabled=true;
+    natLogRead(folder,function(lines,err){
+      b.disabled=false;
+      if(!lines||!lines.length){rcMsg("Log NMEA non leggibile"+(err?": "+err:"")+".","err");return;}
+      try{
+        var pts=natLogPts(r,lines);if(pts.length<10)throw new Error("troppo pochi punti nel log ("+pts.length+")");
+        r.pts=pts;r.recalc=Date.now();delete r.natFill;raceMem[r.id]=r;raceStore(r);raceToDisk(r);renderRaces();
+        rcMsg("Ricalcolata dal log: "+pts.length+" punti. CSV, GPX e report riscritti.","ok");openReport(r);
+      }catch(x){rcMsg("Ricalcolo non riuscito: "+x.message,"err");}
+    });
+  }
 };
 $("repClose").onclick=function(){$("repDlg").close();};
 $("repPrint").onclick=function(){if(NATIVE){if(repCur)nat({cmd:"pdfShare",name:repName(repCur)+".pdf",html:reportHtml(repCur,raceAnalysis(repCur,repTrimOn))});return;}try{$("repFrame").contentWindow.focus();$("repFrame").contentWindow.print();}catch(e){}};
@@ -3882,7 +4037,7 @@ function applyProfile(id,quiet){
 }
 function captureAll(){var d={};PKEYS.forEach(function(k){var v=load(k,undefined);if(v!==undefined&&v!==null)d[k]=v;});return d;}
 // the team's boats, built in (same ids as on the Mac program, so sharing does not duplicate them)
-var PRESET_BOATS=[{"id":"bmv23x6m2msqz","name":"GRILLO PARLANTE","data":{"polar":{"name":"Custom polar","tws":[6,8,10,12,14,16,20,24],"cols":[{"a":[49.1,52,60,75,90,110,120,135,138.4,150],"v":[6.25,6.58,7.28,7.94,7.94,7.93,7.58,6.4,6.1,5.27]},{"a":[47.5,52,60,75,90,110,120,135,140.2,150],"v":[7.83,8.4,9.12,9.72,9.7,9.96,9.55,8.3,7.77,6.89]},{"a":[45.7,52,60,75,90,110,120,135,142,150],"v":[8.72,9.5,10.16,10.82,10.86,11.28,10.93,9.86,9.12,8.31]},{"a":[43.6,52,60,75,90,110,120,135,143.8,150],"v":[9.16,10.12,10.71,11.45,11.65,11.98,11.91,11.06,10.17,9.48]},{"a":[42.5,52,60,75,90,110,120,135,145.7,150],"v":[9.47,10.51,11.09,11.81,12.22,12.45,12.63,11.96,10.92,10.42]},{"a":[42,52,60,75,90,110,120,135,148.9,150],"v":[9.65,10.77,11.35,12.08,12.61,12.84,13.11,12.69,11.35,11.22]},{"a":[42.2,52,60,75,90,110,120,135,150,162.8],"v":[9.89,11.02,11.63,12.47,13.12,13.46,13.93,14.06,12.57,11.62]},{"a":[42.7,52,60,75,90,110,120,135,150,166.4],"v":[10,11.12,11.77,12.7,13.5,14.08,14.66,15.64,13.79,12.69]}],"pts":true,"demo":false},"nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"src":"nmea","boat":"GRILLO PARLANTE","manv":{"rate":6,"tack":10,"luff":2},"bow":30}},{"id":"bmv51v86dmflj","name":"CAPE31 MILKWAVE","data":{"boat":"CAPE31 MILKWAVE","src":"nmea","nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"polar":{"name":"Custom polar","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[45.4,52,60,75,90,110,120,135,139.3,150],"v":[3.77,4.14,4.44,4.65,4.5,4.55,4.4,3.91,3.69,3.23]},{"a":[42.7,52,60,75,90,110,120,135,142,150],"v":[5.17,5.78,6.08,6.3,6.19,6.43,6.32,5.63,5.18,4.71]},{"a":[40.7,52,60,75,90,110,120,135,145.3,150],"v":[6.09,6.8,7.03,7.19,7.17,7.56,7.51,7.04,6.29,5.97]},{"a":[38.8,52,60,75,90,110,120,135,148.9,150],"v":[6.51,7.3,7.57,7.85,7.82,8.36,8.52,7.98,7.09,7.01]},{"a":[38.7,52,60,75,90,110,120,135,150,150.3],"v":[6.7,7.5,7.85,8.38,8.56,8.94,9.37,9.04,7.91,7.9]},{"a":[38.6,52,60,75,90,110,120,135,146.5,150],"v":[6.81,7.64,8.03,8.67,9.22,9.49,10.04,10.29,9.17,8.83]},{"a":[38.5,52,60,75,90,110,120,135,145.3,150],"v":[6.87,7.75,8.18,8.92,9.65,10.01,10.69,11.54,10.48,9.96]},{"a":[38.6,52,60,75,90,110,120,135,144.3,150],"v":[6.97,7.9,8.37,9.23,10.28,11.28,11.9,13.42,13.87,13]},{"a":[39.7,52,60,75,90,110,120,135,149,150],"v":[6.97,7.87,8.39,9.41,10.72,12.41,13.06,15.35,16.83,16.66]}],"pts":true,"demo":false},"bow":10}}];
+var PRESET_BOATS=[{"id":"bhanse370e0001","name":"HANSE 370E","data":{"boat":"HANSE 370E","manv":{"rate":11,"tack":6,"luff":2},"src":"nmea","nmea":{"proto":"tcp","host":"10.45.20.69","port":10110},"polar":{"name":"Hanse 370e ORC 2026","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[49.6,52.0,60.0,75.0,90.0,110.0,120.0,135.0,139.5],"v":[3.44,3.61,4.03,4.45,4.51,4.13,3.78,3.25,3.05]},{"a":[46.8,52.0,60.0,75.0,90.0,110.0,120.0,135.0,143.3],"v":[4.72,5.12,5.55,5.96,6.04,5.68,5.34,4.74,4.3]},{"a":[44.9,52.0,60.0,75.0,90.0,110.0,120.0,135.0,147.1],"v":[5.62,6.18,6.57,6.94,7.04,6.77,6.53,5.93,5.28]},{"a":[43.1,52.0,60.0,75.0,90.0,110.0,120.0,135.0,148.8],"v":[6.18,6.84,7.17,7.48,7.6,7.48,7.33,6.86,6.15]},{"a":[42.0,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.5],"v":[6.42,7.12,7.44,7.79,7.97,7.95,7.83,7.48,6.82]},{"a":[39.7,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,154.9],"v":[6.62,7.33,7.55,7.97,8.29,8.37,8.26,7.92,7.41,7.14]},{"a":[39.2,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,160.4],"v":[6.77,7.52,7.74,8.09,8.53,8.77,8.69,8.34,7.8,7.35]},{"a":[39.3,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,178.1],"v":[6.86,7.64,7.91,8.35,8.8,9.5,9.63,9.23,8.51,7.67]},{"a":[40.5,52.0,60.0,75.0,90.0,110.0,120.0,135.0,150.0,178.1],"v":[6.85,7.63,7.93,8.49,8.97,9.98,10.76,10.44,9.3,8.3]}],"pts":true,"demo":false}}},{"id":"bmv23x6m2msqz","name":"GRILLO PARLANTE","data":{"polar":{"name":"Custom polar","tws":[6,8,10,12,14,16,20,24],"cols":[{"a":[49.1,52,60,75,90,110,120,135,138.4,150],"v":[6.25,6.58,7.28,7.94,7.94,7.93,7.58,6.4,6.1,5.27]},{"a":[47.5,52,60,75,90,110,120,135,140.2,150],"v":[7.83,8.4,9.12,9.72,9.7,9.96,9.55,8.3,7.77,6.89]},{"a":[45.7,52,60,75,90,110,120,135,142,150],"v":[8.72,9.5,10.16,10.82,10.86,11.28,10.93,9.86,9.12,8.31]},{"a":[43.6,52,60,75,90,110,120,135,143.8,150],"v":[9.16,10.12,10.71,11.45,11.65,11.98,11.91,11.06,10.17,9.48]},{"a":[42.5,52,60,75,90,110,120,135,145.7,150],"v":[9.47,10.51,11.09,11.81,12.22,12.45,12.63,11.96,10.92,10.42]},{"a":[42,52,60,75,90,110,120,135,148.9,150],"v":[9.65,10.77,11.35,12.08,12.61,12.84,13.11,12.69,11.35,11.22]},{"a":[42.2,52,60,75,90,110,120,135,150,162.8],"v":[9.89,11.02,11.63,12.47,13.12,13.46,13.93,14.06,12.57,11.62]},{"a":[42.7,52,60,75,90,110,120,135,150,166.4],"v":[10,11.12,11.77,12.7,13.5,14.08,14.66,15.64,13.79,12.69]}],"pts":true,"demo":false},"nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"src":"nmea","boat":"GRILLO PARLANTE","manv":{"rate":6,"tack":10,"luff":2},"bow":30}},{"id":"bmv51v86dmflj","name":"CAPE31 MILKWAVE","data":{"boat":"CAPE31 MILKWAVE","src":"nmea","nmea":{"proto":"tcp","host":"192.168.1.113","port":2055},"polar":{"name":"Custom polar","tws":[4,6,8,10,12,14,16,20,24],"cols":[{"a":[45.4,52,60,75,90,110,120,135,139.3,150],"v":[3.77,4.14,4.44,4.65,4.5,4.55,4.4,3.91,3.69,3.23]},{"a":[42.7,52,60,75,90,110,120,135,142,150],"v":[5.17,5.78,6.08,6.3,6.19,6.43,6.32,5.63,5.18,4.71]},{"a":[40.7,52,60,75,90,110,120,135,145.3,150],"v":[6.09,6.8,7.03,7.19,7.17,7.56,7.51,7.04,6.29,5.97]},{"a":[38.8,52,60,75,90,110,120,135,148.9,150],"v":[6.51,7.3,7.57,7.85,7.82,8.36,8.52,7.98,7.09,7.01]},{"a":[38.7,52,60,75,90,110,120,135,150,150.3],"v":[6.7,7.5,7.85,8.38,8.56,8.94,9.37,9.04,7.91,7.9]},{"a":[38.6,52,60,75,90,110,120,135,146.5,150],"v":[6.81,7.64,8.03,8.67,9.22,9.49,10.04,10.29,9.17,8.83]},{"a":[38.5,52,60,75,90,110,120,135,145.3,150],"v":[6.87,7.75,8.18,8.92,9.65,10.01,10.69,11.54,10.48,9.96]},{"a":[38.6,52,60,75,90,110,120,135,144.3,150],"v":[6.97,7.9,8.37,9.23,10.28,11.28,11.9,13.42,13.87,13]},{"a":[39.7,52,60,75,90,110,120,135,149,150],"v":[6.97,7.87,8.39,9.41,10.72,12.41,13.06,15.35,16.83,16.66]}],"pts":true,"demo":false},"bow":10}}];
 (function initProfiles(){
   profiles=load("profiles",null);activeId=load("profile",null);
   if(!profiles||!profiles.length){
@@ -4171,6 +4326,7 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
 <script src="calib.js"></script>
 <script src="target-tack.js"></script>
 <script src="targets.js"></script>
+<script src="coast-liguria.js"></script>
 <script src="voicepack.js"></script>
 <script src="voice.js"></script>
 <script>
@@ -4184,7 +4340,8 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
   el("vcShiftDeg").onchange=function(){var x=+this.value;if(x>=2&&x<=20)V.set("shiftDeg",x);};
   el("vcCount").onchange=function(){V.set("countdown",this.checked);};
   el("vcBurn").onchange=function(){V.set("burn",this.checked);};
-  el("vcGo").onchange=function(){V.set("goCall",this.checked);};el("vcTack").onchange=function(){V.set("tackCall",this.checked);};el("vcMine").onchange=function(){V.set("myVoice",this.checked);};
+  el("vcGo").onchange=function(){V.set("goCall",this.checked);};el("vcWake").checked=!!V.cfg.wake;el("vcLay").checked=V.cfg.layCall!==false;el("vcLay").onchange=function(){V.set("layCall",this.checked);};el("vcWake").onchange=function(){V.set("wake",this.checked);};el("vcTack").onchange=function(){V.set("tackCall",this.checked);};el("vcMine").onchange=function(){V.set("myVoice",this.checked);};
+  el("vcKey").value=V.cfg.claudeKey||"";el("vcKey").onchange=function(){V.set("claudeKey",this.value.trim());};el("vcKeyTest").onclick=function(){V.set("claudeKey",el("vcKey").value.trim());if(!V.cfg.claudeKey){el("vcMsg").textContent="Paste the key first.";return;}V.askClaude("Di' solo: Claude collegato, e il vento attuale se lo hai.");};
   el("vcUnit").onchange=function(){V.set("unit",this.value);if(view==="map"||view==="both")drawMap();};
   var packSt=function(j){el("vcMineSt").textContent=j?"("+Object.keys(j.files||{}).length+" pieces"+(j.made?", made "+j.made:"")+")":"(no voice pack in this app: make it on the Mac with scripts/voicepack-gen.py)";};
   V.st.onPack=packSt;

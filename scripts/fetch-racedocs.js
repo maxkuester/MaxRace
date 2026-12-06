@@ -57,5 +57,7 @@ async function doEvent(e) {
 (async () => {
   let failed = 0;
   for (const e of EVENTS) { try { await doEvent(e); } catch (x) { failed++; console.error(e.id + ": " + x.message); } }
+  fs.mkdirSync(OUT, { recursive: true });
+  fs.writeFileSync(path.join(OUT, "events.json"), JSON.stringify(EVENTS.map((e) => ({ id: e.id, name: e.name, until: e.until })), null, 1));
   process.exit(failed ? 1 : 0);
 })();

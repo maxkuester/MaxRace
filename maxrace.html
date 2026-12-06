@@ -804,6 +804,9 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
       <div id="rdList"></div>
       <div class="row" id="rdActs" hidden><button class="btn primary" id="rdAdd">Add ticked marks</button></div>
       <div id="rdCache"></div>
+      <h4 style="margin:14px 0 4px">Official notice board</h4>
+      <p style="font-size:12px;opacity:.75;margin-top:2px">Kept up to date every hour from the events' notice boards (racingrulesofsailing.org); a new notice to competitors is announced.</p>
+      <div id="rdBoard" class="msg">Not loaded yet.</div>
     </div>
 
     <div class="row">
@@ -931,6 +934,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <div>
       <h3>Wind forecast (GRIB)</h3>
       <p>Open a GRIB file (GRIB1 or GRIB2, 10 m wind; from Saildocs, zyGrib, NOAA GFS and others). It is kept on this device, so it works offline. The map gets a Wind layer with a time slider, and MaxRace compares the forecast with the wind you measured. Files packed as JPEG2000 or PNG are not read: the message says so.</p>
+      <div class="row"><label><input type="checkbox" id="gribAuto"> Download the latest AROME forecast by itself (Liguria, every new run)</label></div>
       <div class="row"><input type="file" id="gribFile" accept=".grb,.grb2,.grib,.grib2,.bin,application/octet-stream"><button class="btn" id="gribDel">Remove</button></div>
       <div class="msg" id="gribMsg">No forecast loaded.</div>
     </div>
@@ -2715,6 +2719,41 @@ function gribSet(buf,name,keep){
   if(keep)idb("readwrite",function(st){return st.put({name:name,buf:buf,t:Date.now()},"grib");}).catch(function(){gribMsg("Loaded, but it could not be kept for offline use on this device.","err");});
   gribUi();if(routeShow)setTimeout(function(){routeCompute();drawMap();},0);return {skipped:r.skipped,ignored:w.ignored};
 }
+/* ---------- race data published every hour (race-data branch): AROME forecast and the official notice boards ---------- */
+var RACE_DATA="https://raw.githubusercontent.com/maxkuester/MaxRace/race-data/",autoW=load("autoWind",{on:true,run:""});
+function rdGet(p,bin){return fetch(RACE_DATA+p+(p.indexOf("?")<0?"?t="+Math.floor(Date.now()/300000):""),{cache:"no-store"}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return bin?r.arrayBuffer():r.json();});}
+function autoWind(force){
+  if(!autoW.on||!window.MRGrib||(navigator.onLine===false))return;
+  rdGet("wind/wind-arome.json").then(function(m){
+    if(!force&&m.run===autoW.run&&gribWind&&/^AROME/.test(gribName))return;
+    return rdGet("wind/wind-arome.grb2",true).then(function(buf){
+      var run=new Date(m.run),nm="AROME "+run.toISOString().slice(5,10).replace("-","/")+" "+run.toISOString().slice(11,13)+"Z";
+      gribSet(buf,nm,true);autoW.run=m.run;save("autoWind",autoW);gribMsg(nm+" loaded by itself: "+m.hours+" hours from "+run.toLocaleString([],{weekday:"short",hour:"2-digit",minute:"2-digit"})+". Météo-France open data.","ok");
+    });
+  }).catch(function(e){if(force)gribMsg("Could not get the AROME forecast: "+e.message,"err");});
+}
+var boardSeen=load("boardSeen",null);
+function rdBoard(){
+  if(navigator.onLine===false)return;
+  rdGet("docs/events.json").then(function(evs){
+    var today=new Date().toISOString().slice(0,10);
+    return Promise.all(evs.filter(function(e){return !e.until||e.until>=today;}).map(function(e){return rdGet("docs/"+e.id+"/index.json");}));
+  }).then(function(list){
+    var first=boardSeen==null,seen=boardSeen||{},fresh=[];
+    var html=list.map(function(ix){
+      var docs=ix.docs.filter(function(d){return !d.removed;}).slice().reverse();
+      docs.forEach(function(d){var k=ix.id+":"+d.id;if(!seen[k]){seen[k]=1;if(!first&&/comunicat|notice|amend|modific/i.test(d.title))fresh.push(d.title);}});
+      return '<b>'+esc(ix.name)+'</b> · <a href="'+esc(ix.albo)+'" target="_blank" rel="noopener">albo</a><ul style="margin:4px 0 10px;padding-left:18px">'+
+        docs.map(function(d){return '<li>'+esc(d.date)+' · <a href="'+RACE_DATA+'docs/'+ix.id+'/'+esc(d.file)+'" target="_blank" rel="noopener">'+esc(d.title)+'</a></li>';}).join("")+'</ul>';
+    }).join("");
+    $("rdBoard").innerHTML=html||"No event being followed.";$("rdBoard").className="msg";
+    boardSeen=seen;save("boardSeen",seen);
+    fresh.forEach(function(t){toast("NUOVO: "+t);if(window.MRVoice)window.MRVoice.say("Nuovo comunicato ai concorrenti: "+t.replace(/^Comunicati ai concorrenti\s*-*\s*/i,""));});
+  }).catch(function(e){$("rdBoard").textContent="Notice board not reachable now ("+e.message+").";});
+}
+setTimeout(function(){autoWind(false);rdBoard();},5000);
+setInterval(function(){autoWind(false);rdBoard();},1800000);
+window.addEventListener("online",function(){autoWind(false);rdBoard();});
 function gribInfo(){
   if(!gribWind)return null;var b=MRGrib.bounds(gribWind),n=gribWind.times.length;
   return {name:gribName,from:b.from,to:b.to,steps:n,stepH:n>1?(gribWind.times[1]-gribWind.times[0])/3600000:null,north:b.north,south:b.south,west:b.west,east:b.east};
@@ -2759,6 +2798,7 @@ $("gribFile").onchange=function(e){
   f.arrayBuffer().then(function(b){var r=gribSet(b,f.name,true);if(r.skipped.length)gribMsg($("gribMsg").textContent+" Not read: "+r.skipped.slice(0,3).map(function(x){return (x.param?x.param+": ":"")+x.reason;}).join("; ")+".","ok");gribShow=true;save("gribOn",true);gribUi();if(view==="map"||view==="both")drawMap();})
    .catch(function(er){gribMsg("Could not read "+f.name+": "+er.message,"err");});
 };
+$("gribAuto").checked=autoW.on!==false;$("gribAuto").onchange=function(){autoW.on=this.checked;save("autoWind",autoW);if(autoW.on)autoWind(true);};
 $("gribDel").onclick=function(){gribWind=null;gribName="";idb("readwrite",function(st){return st.delete("grib");}).catch(function(){});gribUi();if(view==="map"||view==="both")drawMap();};
 $("gribBtn").onclick=function(){gribShow=!gribShow;save("gribOn",gribShow);gribUi();drawMap();};
 $("gribT").oninput=function(){gribT=+this.value;if(Math.abs(gribT-Date.now())<600000)gribT=null;gribUi();drawMap();};

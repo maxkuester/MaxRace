@@ -24,6 +24,7 @@
       "Se un'informazione manca o è incerta dillo e chiedi. Le decisioni tattiche restano dell'utente: tu dai il consiglio con il motivo.",
       "Chiama get_context all'inizio di ogni conversazione per sapere ora, barca, evento e cosa è già caricato.",
       "Documenti di regata: trovali con la ricerca web, poi leggili con read_document (PDF compresi o scansionati, e pagine dell'albo con i link ai PDF). Non dire che un PDF è illeggibile senza aver provato read_document.",
+      "Classifica in compensato: trova la lista iscritti (sito della regata, albo, risultati) e caricala con set_entries (MaxRace cerca i certificati ORC); imposta il sistema di compenso dalle istruzioni con set_scoring; in regata live_ranking dà la classifica stimata e show_ranking la mostra. Di' sempre che è una stima e quali barche mancano di certificato o di posizione AIS.",
       "Barca: con boats vedi le barche salvate e con select_boat la metti in uso quando l'utente dice con che barca è.",
       "Se l'utente chiede qualcosa che non sai fare con i tuoi strumenti, non dire di chiederlo agli sviluppatori: chiama request_feature (lo segnali tu) e dillo in una frase, con il modo per farlo a mano se c'è.",
       "Taratura: guarda calibration; se oggi non è stata fatta, c'è vento (almeno 5 nodi) e mancano almeno 25 minuti alla partenza, proponi la routine di calibrazione (circa 15 minuti) e avviala con start_calibration solo se l'utente dice sì.",
@@ -33,7 +34,7 @@
     ].join(" ");
   };
   var LABEL = { get_context: "leggo lo stato di MaxRace", set_event: "imposto l'evento", load_weather: "scarico i modelli meteo e la corrente", weather_outlook: "confronto le previsioni dei modelli",
-    route_scenarios: "calcolo le rotte con ogni modello", propose_course: "preparo il percorso da confermare", make_document: "preparo il documento", boats: "guardo le barche salvate", select_boat: "cambio barca", request_feature: "segnalo la richiesta", read_document: "leggo il documento",
+    route_scenarios: "calcolo le rotte con ogni modello", propose_course: "preparo il percorso da confermare", make_document: "preparo il documento", boats: "guardo le barche salvate", select_boat: "cambio barca", request_feature: "segnalo la richiesta", read_document: "leggo il documento", set_entries: "cerco i certificati ORC degli iscritti", live_ranking: "calcolo la classifica", set_scoring: "imposto il compenso",
     web_search: "cerco sul web", web_fetch: "leggo una pagina" };
 
   // ---- the log: every turn and every wish goes to the Mac (Documents/MaxRace/NavigatorAI); kept here when the Mac is not reachable ----

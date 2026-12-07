@@ -175,6 +175,9 @@
     let jh = { elements: [] };
     try { jh = await overpass("[out:json][timeout:60];(node[\"seamark:type\"=rock](" + bb + ");node[\"seamark:type\"=wreck](" + bb + ");node[\"seamark:type\"=obstruction](" + bb + ");nwr[\"seamark:type\"=reef](" + bb + "););out center tags;"); }
     catch (e) { log("hazards: " + e.message); }
+    let jw = { elements: [] };
+    try { jw = await overpass("[out:json][timeout:40];(node[\"contact:webcam\"](" + bb + ");node[webcam](" + bb + "););out tags;"); } catch (e) { log("webcams: " + e.message); }
+    const webcams = (jw.elements || []).map((el) => { const t = el.tags || {}, url = t["contact:webcam"] || t.webcam; return url && /^https?:/.test(url) ? { lat: el.lat, lon: el.lon, name: t.name || "Webcam", page: url, src: "OpenStreetMap" } : null; }).filter(Boolean);
     const ways = [], hazards = [];
     (j.elements || []).concat(jh.elements || []).forEach((el) => {
       const tg = el.tags || {};
@@ -190,7 +193,7 @@
     const land = assembleLand(ways, box, landAt).map((r) => simplify(r, 8).map((p) => [+p[0].toFixed(5), +p[1].toFixed(5)])).filter((r) => r.length > 3);
     const coast = chains(ways).map((c) => simplify(c, 6).map((p) => [+p[0].toFixed(5), +p[1].toFixed(5)]));
     log("coast " + ways.length + " ways, land " + land.length + " polygons, hazards " + hazards.length);
-    return { id: opt.id, box, made: Date.now(), depth, coast, land, hazards, attrib: "Costa e pericoli © OpenStreetMap · fondale © " + (depth ? depth.src.split(",")[0] : "—") + " · non per navigazione" };
+    return { id: opt.id, box, made: Date.now(), depth, coast, land, hazards, webcams, attrib: "Costa e pericoli © OpenStreetMap · fondale © " + (depth ? depth.src.split(",")[0] : "—") + " · non per navigazione" };
   }
   function rleDecodeNode(b64, size) { const bin = Buffer.from(b64, "base64"), g = new Uint8Array(size); let k = 0; for (let i = 0; i + 1 < bin.length; i += 2) { g.fill(bin[i], k, k + bin[i + 1]); k += bin[i + 1]; } return g; }
   // a minimal GeoTIFF reader: one band, uncompressed strips or tiles, float32/int16/int32, either byte order

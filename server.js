@@ -208,6 +208,8 @@ function startServer(opts) {
     if (p === "/navlog" && req.method === "POST") return navLog(req, res);
     if (p === "/read-doc" && req.method === "POST") return readDoc(req, res);
     if (p === "/chart" && req.method === "POST") return chartPack(req, res);
+    if (p === "/webcams" && req.method === "POST") return webcams(req, res);
+    if (p === "/orc/match" && req.method === "POST") return orcMatch(req, res);
     if (p === "/chartpack.js") return sendFile(res, path.join(o.root, "chartpack.js"));
     if ((p === "/doc-pdf" || p === "/share" || p === "/open-file") && req.method === "POST") return postDoc(p, req, res);
     if (p === "/shared" && req.method === "GET") {
@@ -413,6 +415,82 @@ function startServer(opts) {
         const pack = await chartBusy[id];
         fs.mkdirSync(o.chartDir, { recursive: true }); fs.writeFileSync(f, JSON.stringify(pack));
         json(res, pack);
+      } catch (e) { json(res, { ok: false, error: String(e.message || e) }, 502); }
+    });
+  }
+  // ORC certificates: the public ORC database (data.orc.org, valid certificates per country, with the ratings and the
+  // allowance tables), kept in <chartDir>/../ORC/<country>.json and refreshed once a day. POST /orc/match
+  // {country, boats: [{name, sail_no}]} -> {boats: [{name, sail_no, cert: {...} | null, candidates}]}
+  const orcCache = {};
+  async function orcCountry(cc) {
+    cc = String(cc || "ITA").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3) || "ITA";
+    const dir = path.join(path.dirname(o.chartDir), "ORC"), f = path.join(dir, cc + ".json");
+    if (orcCache[cc] && Date.now() - orcCache[cc].t < 86400000) return orcCache[cc].rms;
+    let txt = null;
+    if (fs.existsSync(f) && Date.now() - fs.statSync(f).mtimeMs < 86400000) txt = fs.readFileSync(f, "utf8");
+    else {
+      const r = await fetch("https://data.orc.org/public/WPub.dll?action=DownRMS&CountryId=" + cc + "&ext=json", { headers: { "User-Agent": "MaxRace/1.0 (sailing race tool)" }, signal: AbortSignal.timeout(120000) });
+      if (!r.ok) { if (fs.existsSync(f)) txt = fs.readFileSync(f, "utf8"); else throw new Error("ORC " + cc + " HTTP " + r.status); }
+      else { txt = await r.text(); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(f, txt); }
+    }
+    const rms = (JSON.parse(txt.replace(/^\uFEFF/, "")).rms || []);
+    orcCache[cc] = { t: Date.now(), rms }; return rms;
+  }
+  const normSail = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const sailDigits = (s) => (String(s || "").match(/\d+/g) || []).join("");
+  const normName = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  function orcSummary(c) {
+    const pick = ["CertNo", "RefNo", "SailNo", "YachtName", "Class", "C_Type", "Family", "Division", "IssueDate", "LOA", "CDL", "GPH", "APHD", "APHT", "OSN",
+      "TND_Inshore_Low", "TN_Inshore_Low", "TND_Inshore_Medium", "TN_Inshore_Medium", "TND_Inshore_High", "TN_Inshore_High",
+      "TND_Offshore_Low", "TN_Offshore_Low", "TND_Offshore_Medium", "TN_Offshore_Medium", "TND_Offshore_High", "TN_Offshore_High", "Allowances"];
+    const out = {}; pick.forEach((k) => { if (c[k] != null) out[k] = c[k]; }); return out;
+  }
+  function orcMatch(req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!isLocal(ra) && !(isLan(ra) && req.headers["x-maxrace-code"] === pairCode)) { res.writeHead(403, { "Access-Control-Allow-Origin": "*" }); return res.end("pairing code needed"); }
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 2e5) req.destroy(); });
+    req.on("end", async () => {
+      try {
+        const j = JSON.parse(body), boats = (j.boats || []).slice(0, 300), dflt = String(j.country || "ITA").toUpperCase();
+        // the countries to look in: the sail number prefix of each boat, else the event's country
+        const ccOf = (b) => { const m = String(b.sail_no || "").toUpperCase().match(/^([A-Z]{3})/); return m ? m[1] : dflt; };
+        const ccs = [...new Set(boats.map(ccOf))], db = {};
+        for (const cc of ccs) { try { db[cc] = await orcCountry(cc); } catch (e) { db[cc] = []; o.log("ORC " + cc + ": " + e.message); } }
+        const out = boats.map((b) => {
+          const list = db[ccOf(b)] || [], ns = normSail(b.sail_no), sd = sailDigits(b.sail_no), nn = normName(b.name);
+          let hits = list.filter((c) => ns && normSail(c.SailNo) === ns);
+          if (!hits.length && sd) hits = list.filter((c) => sailDigits(c.SailNo) === sd && (!nn || normName(c.YachtName) === nn));
+          if (!hits.length && nn) hits = list.filter((c) => normName(c.YachtName) === nn);
+          // sail digits alone only with the same nation and at least 3 digits (never "ITA 1" -> "NZL-1")
+          if (!hits.length && sd.length >= 3) hits = list.filter((c) => sailDigits(c.SailNo) === sd && normSail(c.SailNo).slice(0, 3) === ccOf(b));
+          // more than one (club and international, or two boats): prefer the name, then the newest
+          hits.sort((a, c) => (normName(c.YachtName) === nn) - (normName(a.YachtName) === nn) || String(c.IssueDate).localeCompare(String(a.IssueDate)));
+          return { name: b.name, sail_no: b.sail_no, country: ccOf(b), cert: hits[0] ? orcSummary(hits[0]) : null,
+            candidates: hits.slice(1, 4).map((c) => ({ YachtName: c.YachtName, SailNo: c.SailNo, C_Type: c.C_Type, IssueDate: c.IssueDate, GPH: c.GPH })) };
+        });
+        json(res, { ok: true, boats: out, source: "ORC database (data.orc.org), valid certificates" });
+      } catch (e) { json(res, { ok: false, error: String(e.message || e) }, 502); }
+    });
+  }
+  // Webcams near a point from Windy Webcams (api.windy.com, the user's own free key, sent by the page and not kept here).
+  // POST /webcams {lat, lon, radius_km, key} -> {webcams: [{id, name, lat, lon, image, player, page, updated}]}
+  function webcams(req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!isLocal(ra) && !(isLan(ra) && req.headers["x-maxrace-code"] === pairCode)) { res.writeHead(403, { "Access-Control-Allow-Origin": "*" }); return res.end("pairing code needed"); }
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 1e4) req.destroy(); });
+    req.on("end", async () => {
+      try {
+        const j = JSON.parse(body), r = Math.max(1, Math.min(250, j.radius_km | 0 || 30));
+        if (!j.key || !Number.isFinite(+j.lat) || !Number.isFinite(+j.lon)) return json(res, { ok: false, error: "serve la chiave Windy e un punto" }, 400);
+        const u = "https://api.windy.com/webcams/api/v3/webcams?nearby=" + (+j.lat).toFixed(4) + "," + (+j.lon).toFixed(4) + "," + r + "&limit=50&include=images,location,player,urls";
+        const w = await fetch(u, { headers: { "x-windy-api-key": String(j.key) }, signal: AbortSignal.timeout(30000) });
+        if (!w.ok) return json(res, { ok: false, error: "Windy HTTP " + w.status + (w.status === 401 || w.status === 403 ? " (chiave non valida?)" : "") }, 502);
+        const d = await w.json();
+        json(res, { ok: true, webcams: (d.webcams || []).map((c) => ({ id: c.webcamId, name: c.title, lat: c.location && c.location.latitude, lon: c.location && c.location.longitude,
+          image: c.images && c.images.current && (c.images.current.preview || c.images.current.thumbnail), player: c.player && (c.player.day || c.player.live),
+          page: c.urls && c.urls.detail, updated: c.lastUpdatedOn, src: "Windy" })).filter((c) => Number.isFinite(c.lat)) });
       } catch (e) { json(res, { ok: false, error: String(e.message || e) }, 502); }
     });
   }

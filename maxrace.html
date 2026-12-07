@@ -448,6 +448,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <div class="seg vsw" role="group" aria-label="View"><button id="vInst" aria-pressed="true" title="Dash numbers (with Map on: both together)">Dash</button><button id="vMap" aria-pressed="false" title="Map (with Dash on: both together)">Map</button><button id="vStart" aria-pressed="false">Start</button><button id="vCam" aria-pressed="false" title="Targets: find the other boats with the phone camera">Cam</button><button id="vMic" aria-pressed="false" title="Ask MaxRace (or press the earphone stem)">🎙</button></div>
     <div class="spacer"></div>
     <button class="btn racebtn" id="raceBtn" title="Record the race and get the post-race report">Race</button>
+    <button class="btn" id="rankBtn" title="Live ranking in corrected time (ORC)">Classifica</button>
     <button class="btn" id="refBtn" title="Lock the current mean TWD as reference for the shift trace">Ref TWD</button>
     <button class="btn" id="docsBtn" title="Race documents: find the Notice of Race and Sailing Instructions online, or open a file">Docs</button>
     <button class="btn" id="themeBtn">Night</button>
@@ -552,6 +553,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
         <button class="btn" id="zOut" aria-label="Zoom out">−</button>
         <button class="btn" id="zFit" aria-pressed="true">Fit</button>
         <button class="btn" id="aisBtn" aria-label="AIS fleet">AIS</button>
+        <button class="btn" id="wcBtn" aria-label="Webcams" aria-pressed="false" title="Webcams near the race area">Webcam</button>
         <button class="btn" id="gribBtn" aria-label="Wind forecast layer" aria-pressed="false" hidden>Wind</button>
         <button class="btn" id="routeBtn" aria-label="Fastest route to the active mark" aria-pressed="false">Route</button>
       </div>
@@ -947,6 +949,8 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
       <h3>Routing to the active mark</h3>
       <p>The Route button on the map works out the fastest way from the boat to the active mark with the boat's polar (learned polar if you use it), the tack cost measured on this boat, and the forecast wind if a GRIB covers the route (else the wind measured now, held constant). It is recomputed every two minutes and when the forecast changes. There is no coastline in MaxRace: the route can cross land, so check it on the chart.</p>
       <div class="row"><label>Draft <input type="number" id="rtDraft" step="0.1" min="0.5" max="6" style="width:64px"> m</label><label>Safety margin <input type="number" id="rtMargin" step="0.5" min="0" max="10" style="width:64px"> m</label></div>
+      <div class="row"><label>Webcam (Windy) API key <input type="password" id="windyKey" autocomplete="off" placeholder="api.windy.com › Webcams API" style="width:240px"></label></div>
+      <p style="margin:2px 0 8px;color:var(--muted)">Free key from api.windy.com (Webcams API), kept only on this device. Without it the map shows the webcams listed in OpenStreetMap.</p>
       <p style="margin:4px 0 8px;color:var(--muted)">Routes keep out of land, of water shallower than draft + margin and of closed areas. Depth: EMODnet grid of about 115 m, so small isolated rocks can be missing: not for navigation.</p>
       <div class="row"><button class="btn" id="rtEns">Ensemble (±15°, ±10%)</button><button class="btn" id="rtDep">Best departure (next 12 h)</button></div>
       <div class="msg" id="rtMsg">Choose Route on the map.</div>
@@ -1092,10 +1096,10 @@ var areas=load("areas",[]);
 var charts=[];
 // map colours: land solid and warm, sea blue getting darker with depth, water too shallow for the boat orange
 var MAPC={land:[86,72,52,255],shoal:[240,138,36,225],d10:[64,140,205,150],d20:[40,104,165,120],d30:[26,74,125,95],deep:[14,44,80,80],coast:"#D9C49A"};
-window.addEventListener("load",function(){chartsInit();chartsLoad().then(function(){var ev=evActive();if(ev&&fin(ev.lat))ensureChart(ev.lat,ev.lon,ev.radius_nm);if(typeof drawMap==="function")drawMap();});});
+window.addEventListener("load",function(){try{$("windyKey").value=windyKey();}catch(e){}chartsInit();chartsLoad().then(function(){var ev=evActive();if(ev&&fin(ev.lat)){ensureChart(ev.lat,ev.lon,ev.radius_nm);if(wcShow)loadWebcams(ev.lat,ev.lon,30);}if(typeof drawMap==="function")drawMap();});});
 function lineBox(pts){var b=[90,180,-90,-180];pts.forEach(function(p){b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1]);});return {p:pts,b:b};}
 function chartAdd(pk){
-  var c={id:pk.id,box:pk.box,made:pk.made||0,attrib:pk.attrib||"",hazards:pk.hazards||[],raster:null,
+  var c={id:pk.id,box:pk.box,made:pk.made||0,attrib:pk.attrib||"",hazards:pk.hazards||[],webcams:pk.webcams||[],raster:null,
     coast:(pk.coast||[]).map(lineBox),land:(pk.land||[]).map(lineBox),d:null,g:null};
   if(pk.depth){c.d=pk.depth;c.g=MRChart.rleDecode(pk.depth.rle,pk.depth.rows*pk.depth.cols);}
   charts=charts.filter(function(x){return x.id!==c.id;});charts.push(c);
@@ -1185,6 +1189,36 @@ function reliefMake(c){
         P[o]=Math.min(255,L[0]*f+hh*60);P[o+1]=Math.min(255,L[1]*f+hh*55);P[o+2]=Math.min(255,L[2]*f+hh*45);P[o+3]=255;}}
     ox.putImageData(od,0,0);return out.toDataURL("image/png");
   });
+}
+// Webcams on the map: from the chart packs (OpenStreetMap) and from Windy Webcams with the user's key (via the Mac server).
+// Toggle with the Webcam button; tap one to see its latest picture.
+var wcShow=load("wcShow",true),wcWindy=[],wcAt=null;
+function windyKey(){try{return localStorage.getItem("mr.windyKey")||"";}catch(e){return "";}}
+function webcamList(){var out=wcWindy.slice();charts.forEach(function(c){(c.webcams||[]).forEach(function(w){out.push(w);});});return out;}
+function loadWebcams(lat,lon,km){
+  var k=windyKey(),base=chartBase();if(!k||!base||!fin(lat))return Promise.resolve(null);
+  if(wcAt&&Math.abs(wcAt.lat-lat)<0.05&&Math.abs(wcAt.lon-lon)<0.05&&Date.now()-wcAt.t<15*60000)return Promise.resolve("have");
+  var hd={"content-type":"application/json"};if(base.code)hd["x-maxrace-code"]=base.code;
+  return fetch(base.url+"/webcams",{method:"POST",headers:hd,body:JSON.stringify({lat:lat,lon:lon,radius_km:km||30,key:k})}).then(function(r){return r.json();}).then(function(j){
+    if(!j.ok)throw new Error(j.error);wcWindy=j.webcams;wcAt={lat:lat,lon:lon,t:Date.now()};if(typeof drawMap==="function")drawMap();return "new";
+  }).catch(function(e){toast("Webcam: "+e.message);return null;});
+}
+var wcBox=null;
+function showWebcam(w){
+  if(!wcBox){wcBox=document.createElement("div");wcBox.style.cssText="position:fixed;inset:0;z-index:9300;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px";
+    wcBox.onclick=function(e){if(e.target===wcBox)wcBox.style.display="none";};document.body.appendChild(wcBox);}
+  var img=w.image?'<img src="'+esc(w.image)+'" alt="" style="display:block;width:100%;max-height:60vh;object-fit:contain;border-radius:8px;background:#000">':'<p style="color:var(--muted)">Nessuna anteprima: apri la pagina della webcam.</p>';
+  wcBox.innerHTML='<div style="background:var(--face);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:14px;max-width:760px;width:100%;font-family:var(--ui)">'+
+    '<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><b style="flex:1;font-size:17px">'+esc(w.name||"Webcam")+'</b><span style="color:var(--muted);font-size:13px">'+esc(w.src||"")+(w.updated?" · "+esc(String(w.updated).slice(11,16)):"")+'</span></div>'+img+
+    '<div style="display:flex;gap:8px;margin-top:10px">'+((w.player||w.page)?'<button class="btn primary" id="wcOpen">Apri</button>':'')+'<button class="btn" id="wcClose">Chiudi</button></div></div>';
+  wcBox.style.display="flex";
+  var o=document.getElementById("wcOpen");if(o)o.onclick=function(){window.open(w.player||w.page,"_blank");};
+  document.getElementById("wcClose").onclick=function(){wcBox.style.display="none";};
+}
+function webcamAt(p){
+  if(!wcShow||!mapXf)return null;var f=mapXf,best=null,bd=22;
+  webcamList().forEach(function(w){var nx=(w.lon-f.lon0)*60*f.k,ny=(w.lat-f.lat0)*60,x=((nx-f.cx)*f.s+f.W/2)/f.d,y=(f.H/2-(ny-f.cy)*f.s)/f.d,dd=Math.hypot(x-p.x,y-p.y);if(dd<bd){bd=dd;best=w;}});
+  return best;
 }
 function chartsLoad(){
   return idb("readonly",function(st){return st.getAllKeys();}).then(function(keys){
@@ -1879,6 +1913,7 @@ function drawMap(){
   function nm(lat,lon){return [(lon-lon0)*60*k,(lat-lat0)*60];}
   var mk=markPos(),mxy=mk?nm(mk.lat,mk.lon):null,cx=0,cy=0;
   if(mDrag&&mapXf){cx=mapXf.cx;cy=mapXf.cy;mapS=mapXf.s/d;}   // hold the view still while a mark is dragged
+  else if(mapFree){var fc=nm(mapFree.lat,mapFree.lon);cx=fc[0];cy=fc[1];}   // the user moved the map: it stays where they put it
   else if(mapFit){
     var pts=[[0,0]];if(mxy)pts.push(mxy);else hist.forEach(function(h){if(fin(h.lat))pts.push(nm(h.lat,h.lon));});
     var x0=Math.min.apply(null,pts.map(function(p){return p[0];})),x1=Math.max.apply(null,pts.map(function(p){return p[0];}));
@@ -1955,6 +1990,15 @@ function drawMap(){
       ctx.fillStyle=ctx.strokeStyle;ctx.font="700 "+(10*d)+"px Barlow, sans-serif";ctx.textAlign="center";ctx.fillText({r:"✚",w:"⚓︎",o:"✕",f:"≋"}[h[2]]||"✕",a[0],a[1]+3.5*d);});
   })();
 
+  // webcams: a small camera badge; the name when zoomed in
+  if(wcShow)(function(){
+    var L=webcamList();if(!L.length)return;ctx.save();ctx.font="600 "+(10*d)+"px Barlow, sans-serif";ctx.textAlign="left";ctx.textBaseline="middle";
+    L.forEach(function(w){var a=sc(nm(w.lat,w.lon));if(a[0]<-20||a[1]<-20||a[0]>W+20||a[1]>H+20)return;
+      var r=9*d;ctx.fillStyle="#1d6fe0";ctx.strokeStyle="#fff";ctx.lineWidth=1.5*d;ctx.beginPath();ctx.roundRect?ctx.roundRect(a[0]-r,a[1]-r*0.75,2*r,1.5*r,3*d):ctx.rect(a[0]-r,a[1]-r*0.75,2*r,1.5*r);ctx.fill();ctx.stroke();
+      ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(a[0],a[1],r*0.42,0,6.2832);ctx.fill();ctx.fillStyle="#1d6fe0";ctx.beginPath();ctx.arc(a[0],a[1],r*0.22,0,6.2832);ctx.fill();
+      if(s>120*d&&w.name){ctx.lineWidth=3*d;ctx.strokeStyle=col("--face");ctx.strokeText(w.name.slice(0,28),a[0]+r+3*d,a[1]);ctx.fillStyle=col("--ink");ctx.fillText(w.name.slice(0,28),a[0]+r+3*d,a[1]);}});
+    ctx.restore();
+  })();
   // closed areas: red, hatched
   liveAreas().forEach(function(a){
     var q=a.pts.map(function(p){return sc(nm(p[0],p[1]));});
@@ -2170,10 +2214,32 @@ $("vMap").onclick=function(){setView(view==="both"?"inst":view==="inst"?"both":"
 $("vStart").onclick=function(){setView("start");};
 $("vCam").onclick=function(){if(window.MRTargets)window.MRTargets.open();};
 $("vMic").onclick=function(){if(window.MRVoice)window.MRVoice.listen();};
+// The map can be moved: drag to pan, pinch or wheel to zoom around the fingers/cursor. Once moved it stays put (mapFree,
+// a lat/lon centre); Fit brings it back to the boat and the mark.
+var mapFree=null,mPan=null,mPtrs={},mPinch=null;
+function mapCentreAt(f,sN,px,py,ll){   // the centre that puts ll at screen point (px,py) with scale sN
+  var nx=(ll.lon-f.lon0)*60*f.k,ny=(ll.lat-f.lat0)*60,cxN=nx-(px*f.d-f.W/2)/sN,cyN=ny-(f.H/2-py*f.d)/sN;
+  return {lat:f.lat0+cyN/60,lon:f.lon0+cxN/(60*f.k)};
+}
+function mapZoomAt(px,py,factor){
+  var f=mapXf;if(!f)return;var ll=mapToLL(px,py),sN=f.s*factor;
+  mapFit=false;mapS=sN/f.d;mapFree=mapCentreAt(f,sN,px,py,ll);$("zFit").setAttribute("aria-pressed","false");drawMap();
+}
+function mapPanTo(f0,p0,p){
+  var cxN=f0.cx-(p.x-p0.x)*f0.d/f0.s,cyN=f0.cy+(p.y-p0.y)*f0.d/f0.s;
+  mapFit=false;mapFree={lat:f0.lat0+cyN/60,lon:f0.lon0+cxN/(60*f0.k)};$("zFit").setAttribute("aria-pressed","false");drawMap();
+}
 $("zIn").onclick=function(){mapFit=false;mapS*=1.5;drawMap();$("zFit").setAttribute("aria-pressed","false");};
 $("zOut").onclick=function(){mapFit=false;mapS/=1.5;drawMap();$("zFit").setAttribute("aria-pressed","false");};
-$("zFit").onclick=function(){mapFit=true;drawMap();$("zFit").setAttribute("aria-pressed","true");};
-$("map").addEventListener("wheel",function(e){e.preventDefault();mapFit=false;mapS*=e.deltaY<0?1.15:1/1.15;$("zFit").setAttribute("aria-pressed","false");drawMap();},{passive:false});
+$("rankBtn").onclick=showRanking;
+$("wcBtn").setAttribute("aria-pressed",String(wcShow));
+$("wcBtn").onclick=function(){wcShow=!wcShow;save("wcShow",wcShow);this.setAttribute("aria-pressed",String(wcShow));
+  if(wcShow){var ev=evActive(),la=ev&&fin(ev.lat)?ev.lat:S.lat,lo=ev&&fin(ev.lon)?ev.lon:S.lon;
+    if(!windyKey()&&!webcamList().length)toast("Webcam: metti la chiave Windy in Settings › Routing (gratis su api.windy.com)");else loadWebcams(la,lo,30);}
+  drawMap();};
+$("windyKey").onchange=function(e){try{localStorage.setItem("mr.windyKey",e.target.value.trim());}catch(x){}wcAt=null;var ev=evActive();loadWebcams(ev&&fin(ev.lat)?ev.lat:S.lat,ev&&fin(ev.lon)?ev.lon:S.lon,30);};
+$("zFit").onclick=function(){mapFit=true;mapFree=null;drawMap();$("zFit").setAttribute("aria-pressed","true");};
+$("map").addEventListener("wheel",function(e){e.preventDefault();var p=mapPt(e);mapZoomAt(p.x,p.y,e.deltaY<0?1.15:1/1.15);},{passive:false});
 /* ---------- marks on the map: drag to move, click or right-click for the mark menu ---------- */
 // Mouse: drag a mark to move it; click or right-click it for Edit / Go to / Delete; right-click the water to add a mark.
 // Touch: tap a mark for the menu, press and hold to drag it, press and hold on the water to add a mark.
@@ -2228,6 +2294,14 @@ function endDrag(cancel){
 }
 $("map").addEventListener("pointerdown",function(e){
   if(e.button!==0)return;
+  mPtrs[e.pointerId]=mapPt(e);
+  var ids=Object.keys(mPtrs);
+  if(ids.length===2&&!mDrag){   // two fingers: pinch zoom (and pan with them)
+    if(mPress){clearTimeout(mPress.timer);mPress=null;}mPan=null;
+    var a=mPtrs[ids[0]],b=mPtrs[ids[1]],mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+    mPinch={f0:Object.assign({},mapXf),d0:Math.hypot(a.x-b.x,a.y-b.y)||1,ll:mapToLL(mid.x,mid.y)};
+    try{$("map").setPointerCapture(e.pointerId);}catch(x){}return;
+  }
   var p=mapPt(e),touch=e.pointerType!=="mouse",m=markAt(p,touch);
   if(!$("mkMenu").hidden){hideMkMenu();if(!m)return;}
   mPress={id:m?m.id:null,x:p.x,y:p.y,touch:touch,t0:Date.now()};
@@ -2240,10 +2314,19 @@ $("map").addEventListener("pointerdown",function(e){
   },450);
 });
 $("map").addEventListener("pointermove",function(e){
+  if(mPtrs[e.pointerId])mPtrs[e.pointerId]=mapPt(e);
+  if(mPinch){
+    var ids=Object.keys(mPtrs);if(ids.length<2)return;
+    var a=mPtrs[ids[0]],b=mPtrs[ids[1]],mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2},f=mPinch.f0,sN=f.s*Math.max(0.05,Math.min(20,Math.hypot(a.x-b.x,a.y-b.y)/mPinch.d0));
+    mapFit=false;mapS=sN/f.d;mapFree=mapCentreAt(f,sN,mid.x,mid.y,mPinch.ll);$("zFit").setAttribute("aria-pressed","false");drawMap();e.preventDefault();return;
+  }
+  if(mPan){mapPanTo(mPan.f0,mPan.p0,mapPt(e));e.preventDefault();return;}
   if(!mPress)return;
   var p=mapPt(e),dist=Math.hypot(p.x-mPress.x,p.y-mPress.y);
   if(!mDrag){
-    if(mPress.touch){if(dist>10){clearTimeout(mPress.timer);mPress=null;}return;}
+    // moving on the water (or a finger moving on a mark before the hold): pan the map
+    if((mPress.touch&&dist>10)||(!mPress.touch&&!mPress.id&&dist>=4)){clearTimeout(mPress.timer);mPan={f0:Object.assign({},mapXf),p0:{x:mPress.x,y:mPress.y}};mPress=null;mapPanTo(mPan.f0,mPan.p0,p);return;}
+    if(mPress.touch)return;
     if(!mPress.id||dist<4)return;
     startDrag();
   }
@@ -2252,13 +2335,17 @@ $("map").addEventListener("pointermove",function(e){
   e.preventDefault();
 });
 $("map").addEventListener("pointerup",function(e){
+  delete mPtrs[e.pointerId];
+  if(mPinch){if(Object.keys(mPtrs).length<2)mPinch=null;mPan=null;return;}
+  if(mPan){mPan=null;return;}
   if(!mPress)return;clearTimeout(mPress.timer);
   if(mDrag){endDrag(false);return;}
   var pr=mPress;mPress=null;
   // a click or a tap on a mark: the mark menu
   if(pr.id&&Date.now()-pr.t0<450)openMkMenu(markById(pr.id),{x:pr.x,y:pr.y});
+  else if(!pr.id&&Date.now()-pr.t0<450){var wc=webcamAt({x:pr.x,y:pr.y});if(wc)showWebcam(wc);}
 });
-$("map").addEventListener("pointercancel",function(){if(mPress)clearTimeout(mPress.timer);if(mDrag)endDrag(true);mPress=null;});
+$("map").addEventListener("pointercancel",function(e){delete mPtrs[e.pointerId];mPinch=null;mPan=null;if(mPress)clearTimeout(mPress.timer);if(mDrag)endDrag(true);mPress=null;});
 $("map").addEventListener("contextmenu",function(e){
   e.preventDefault();if(mDrag)return;
   var p=mapPt(e);openMkMenu(markAt(p,false),p);
@@ -2569,7 +2656,7 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // for the voice (voice.js): what it reads out
   tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},docLoad:docLoad,charts:function(){chartsInit();return charts.map(function(c){return {id:c.id,box:c.box,land:c.land.length,coast:c.coast.length,hazards:c.hazards.length,depth:c.d?c.d.cols+"x"+c.d.rows:null};});},ensureChart:ensureChart,curLive:function(){return curLive();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},docLoad:docLoad,liveRanking:liveRanking,charts:function(){chartsInit();return charts.map(function(c){return {id:c.id,box:c.box,land:c.land.length,coast:c.coast.length,hazards:c.hazards.length,depth:c.d?c.d.cols+"x"+c.d.rows:null};});},ensureChart:ensureChart,curLive:function(){return curLive();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2929,6 +3016,100 @@ window.addEventListener("online",function(){autoWind(false);rdBoard();});
 /* ---------- events (where and when we race) and their weather: every model Open-Meteo has there, plus the current ---------- */
 var events=load("events",[]),activeEv=load("activeEvent",null),wx=null,wxSel=load("wxSel","best");
 var WX_ORDER=["arome","icon_d2","icon_2i","ukmo","icon_eu","ecmwf","gfs"];
+// ---- Live ranking in corrected time (ORC): the entries of the active event with their certificates (from the ORC
+// database through the Mac), the other boats' positions from AIS, our own from the GPS, the course from the app.
+// For each boat: how far along the course (start line middle, then the marks in order), the speed along the course
+// (last 5 minutes and since the start), the projected elapsed time at the finish, then the corrected time with the
+// event's scoring: ToT (APH), ToD (APH, s/nm), GPH, or Triple Number inshore/offshore (low/medium/high, or by wind).
+// An estimate while racing: the committee's results are what count.
+var raceStartT=load("raceStart",null),rankTrack={};
+function normB(t){return String(t||"").toUpperCase().replace(/[^A-Z0-9]/g,"");}
+function rankScoring(){var ev=evActive();return (ev&&ev.scoring)||{system:"triple_inshore",wind:"auto"};}
+function coursePts(){
+  var pts=[];if(line&&line.pin&&line.boat)pts.push({lat:(line.pin.lat+line.boat.lat)/2,lon:(line.pin.lon+line.boat.lon)/2,name:"Partenza"});
+  course.seq.forEach(function(l){var m=markById(l.id);if(m&&fin(m.lat)&&fin(m.lon))pts.push({lat:m.lat,lon:m.lon,name:m.name});});
+  return pts;
+}
+function legGeo(a,b,p){   // along-track (nm) and cross-track distance of p on the leg a->b
+  var k=Math.cos(a.lat*D2R),bx=(b.lon-a.lon)*60*k,by=(b.lat-a.lat)*60,px=(p.lat!=null?(p.lon-a.lon)*60*k:0),py=(p.lat-a.lat)*60,L=Math.hypot(bx,by)||1e-9,t=(px*bx+py*by)/L;
+  return {L:L,along:Math.max(0,Math.min(L,t)),off:Math.abs(px*by-py*bx)/L,t:t};
+}
+function boatPos(e){
+  if(normB(e.name)&&normB(e.name)===normB(boatName)&&fin(S.lat))return {lat:S.lat,lon:S.lon,sog:S.sog,own:true,t:Date.now()};
+  var best=null,now=Date.now();
+  Object.keys(ais).forEach(function(k){var a=ais[k];if(!fin(a.lat)||now-a.t>300000)return;
+    if((e.mmsi&&String(a.mmsi)===String(e.mmsi))||(a.name&&normB(a.name)===normB(e.name)))best={lat:a.lat,lon:a.lon,sog:a.sog,t:a.t};});
+  return best;
+}
+function rankBand(){var sc=rankScoring();if(sc.wind&&sc.wind!=="auto")return sc.wind;var w=fin(S.tws)?S.tws:10;return w<9?"Low":w<=14?"Medium":"High";}
+function rankFactor(c,L){   // corrected = elapsed*tot - tod*L
+  var sc=rankScoring(),sys=sc.system,b=rankBand();b=b.charAt(0).toUpperCase()+b.slice(1).toLowerCase();
+  if(sys==="tot")return {tot:c.APHT,tod:0,label:"ToT APH"};
+  if(sys==="tod")return {tot:1,tod:c.APHD,label:"ToD APH"};
+  if(sys==="gph")return {tot:1,tod:c.GPH,label:"ToD GPH"};
+  if(sys==="triple_offshore")return {tot:c["TN_Offshore_"+b],tod:0,label:"Triple offshore "+b};
+  return {tot:c["TN_Inshore_"+b],tod:0,label:"Triple inshore "+b};
+}
+function liveRanking(){
+  var ev=evActive(),now=Date.now();if(!ev||!ev.entries||!ev.entries.length)return {error:"nessuna lista iscritti per l'evento attivo"};
+  var P=coursePts();if(P.length<2)return {error:"serve il percorso: linea di partenza e boe in ordine"};
+  var start=raceStartT&&now-raceStartT<12*3600000&&now>raceStartT?raceStartT:null;
+  var legs=[],tot=0;for(var i=0;i+1<P.length;i++){var g=legGeo(P[i],P[i+1],P[i+1]);legs.push({a:P[i],b:P[i+1],L:g.L,from:tot});tot+=g.L;}
+  var rows=ev.entries.map(function(e){
+    var r={name:e.name,sail_no:e.sail_no,cls:e.cls||(e.cert&&e.cert.Class)||"",own:normB(e.name)===normB(boatName),cert:!!e.cert};
+    var pos=boatPos(e);if(!pos){r.status="nessuna posizione (AIS)";return r;}
+    var tr=rankTrack[e.name]||(rankTrack[e.name]={leg:0,h:[]});
+    // the leg: stay on the current one until past its end, move on, never back
+    for(var li=tr.leg;li<legs.length;li++){var g=legGeo(legs[li].a,legs[li].b,pos);if(g.t<legs[li].L-0.02||li===legs.length-1){tr.leg=li;break;}}
+    var gl=legGeo(legs[tr.leg].a,legs[tr.leg].b,pos),prog=legs[tr.leg].from+gl.along,rem=Math.max(0,tot-prog);
+    tr.h.push([now,prog]);while(tr.h.length&&now-tr.h[0][0]>600000)tr.h.shift();
+    r.progress_nm=+prog.toFixed(2);r.remaining_nm=+rem.toFixed(2);r.leg=tr.leg+1;r.own=r.own||!!pos.own;
+    if(!start||!e.cert){r.status=!e.cert?"certificato non trovato":"partenza non ancora data";return r;}
+    var el=(now-start)/1000;if(rem<0.03&&!tr.fin)tr.fin=el;if(tr.fin)el=tr.fin;
+    var h0=tr.h.filter(function(x){return now-x[0]>=240000;}).pop(),recent=h0?(prog-h0[1])/((now-h0[0])/1000):NaN,avg=prog/Math.max(60,el);
+    var v=fin(recent)&&recent>0?0.6*recent+0.4*avg:avg;
+    var E=tr.fin?tr.fin:(v>1e-5?el+rem/v:NaN),F=rankFactor(e.cert,tot);
+    if(!fin(E)||!fin(F.tot)){r.status="stima non ancora possibile";return r;}
+    r.elapsed_s=Math.round(el);r.projected_elapsed_s=Math.round(E);r.corrected_s=Math.round(E*F.tot-F.tod*tot);r.finished=!!tr.fin;r.scoring=F.label;
+    return r;
+  });
+  var ok=rows.filter(function(r){return fin(r.corrected_s);}).sort(function(a,b){return a.corrected_s-b.corrected_s;});
+  ok.forEach(function(r,i){r.rank=i+1;r.behind_s=r.corrected_s-ok[0].corrected_s;});
+  return {course_nm:+tot.toFixed(2),start:start?new Date(start).toLocaleTimeString("it-IT"):null,scoring:rankScoring(),wind_band:rankBand(),
+    ranking:ok,others:rows.filter(function(r){return !fin(r.corrected_s);})};
+}
+// the entries of the active event, with their ORC certificates looked up by the Mac (ORC database)
+function setEntries(list,country){
+  var ev=evActive();if(!ev)return Promise.reject(new Error("nessun evento attivo: usa prima set_event"));
+  var base=chartBase();if(!base)return Promise.reject(new Error("serve il Mac di bordo per cercare i certificati"));
+  var hd={"content-type":"application/json"};if(base.code)hd["x-maxrace-code"]=base.code;
+  return fetch(base.url+"/orc/match",{method:"POST",headers:hd,body:JSON.stringify({country:country||"ITA",boats:list.map(function(b){return {name:b.name,sail_no:b.sail_no};})})})
+    .then(function(r){return r.json();}).then(function(j){
+      if(!j.ok)throw new Error(j.error);
+      ev.entries=list.map(function(b,i){var m=j.boats[i]||{};return {name:b.name,sail_no:b.sail_no||"",cls:b.cls||"",mmsi:b.mmsi||null,cert:m.cert||null,candidates:m.candidates||[]};});
+      save("events",events);rankTrack={};
+      return {entries:ev.entries.length,with_certificate:ev.entries.filter(function(e){return e.cert;}).map(function(e){return e.name+" ("+e.cert.SailNo+", "+e.cert.C_Type+", GPH "+e.cert.GPH+")";}),
+        without_certificate:ev.entries.filter(function(e){return !e.cert;}).map(function(e){return e.name+(e.sail_no?" "+e.sail_no:"");}),source:j.source};
+    });
+}
+var rankBox=null,rankTimer=0;
+function fmtHMS(s){s=Math.round(Math.abs(s));var h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+":"+("0"+m).slice(-2):m)+":"+("0"+x).slice(-2);}
+function showRanking(){
+  if(!rankBox){rankBox=document.createElement("div");rankBox.style.cssText="position:fixed;inset:0;z-index:9250;background:var(--face);color:var(--ink);display:flex;flex-direction:column;font-family:var(--ui)";document.body.appendChild(rankBox);}
+  var draw=function(){
+    var R=liveRanking(),h='<div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)"><b style="font-size:18px;flex:1">Classifica live in compensato</b><button class="btn" id="rkClose">Chiudi</button></div><div style="flex:1;overflow:auto;padding:12px 16px">';
+    if(R.error)h+='<p style="color:var(--muted)">'+esc(R.error)+'. Chiedi a NavigatorAI di caricare la lista iscritti e il percorso.</p>';
+    else{
+      h+='<p style="color:var(--muted);margin:0 0 10px">Percorso '+R.course_nm.toString().replace(".",",")+' nm · partenza '+(R.start||"non data")+' · '+esc((R.ranking[0]&&R.ranking[0].scoring)||R.scoring.system)+' · stima in base a posizioni AIS e velocità lungo il percorso: conta la classifica del comitato.</p>';
+      h+='<table style="width:100%;border-collapse:collapse;font-size:17px;font-variant-numeric:tabular-nums"><tr style="color:var(--muted);text-align:left"><th>#</th><th>Barca</th><th>Lato</th><th>Mancano</th><th>Stima reale</th><th>Compensato</th><th>Distacco</th></tr>';
+      R.ranking.forEach(function(r){h+='<tr style="border-top:1px solid var(--line);'+(r.own?"background:rgba(79,163,255,.15);font-weight:700":"")+'"><td>'+r.rank+'</td><td>'+esc(r.name)+'<div style="font-size:12px;color:var(--muted)">'+esc(r.sail_no||"")+' '+esc(r.cls||"")+'</div></td><td>'+r.leg+'</td><td>'+(r.finished?"arrivata":r.remaining_nm.toFixed(2)+" nm")+'</td><td>'+fmtHMS(r.projected_elapsed_s)+'</td><td>'+fmtHMS(r.corrected_s)+'</td><td>'+(r.rank===1?"—":"+"+fmtHMS(r.behind_s))+'</td></tr>';});
+      h+='</table>';
+      if(R.others.length)h+='<p style="color:var(--muted);margin-top:12px">'+R.others.map(function(r){return esc(r.name)+": "+esc(r.status);}).join(" · ")+'</p>';
+    }
+    rankBox.innerHTML=h+'</div>';document.getElementById("rkClose").onclick=function(){rankBox.style.display="none";clearInterval(rankTimer);};
+  };
+  rankBox.style.display="flex";draw();clearInterval(rankTimer);rankTimer=setInterval(draw,5000);
+}
 function evActive(){return events.filter(function(e){return e.id===activeEv;})[0]||null;}
 function evBox(e){var r=(e.radius_nm||15)/60,k=Math.cos(e.lat*D2R);return {s:e.lat-r,n:e.lat+r,w:e.lon-r/k,e:e.lon+r/k};}
 function wxBest(){if(!wx)return null;if(wxSel!=="best"&&wx.models[wxSel])return wxSel;return WX_ORDER.filter(function(m){return wx.models[m];})[0]||null;}
@@ -3005,6 +3186,18 @@ function chatTools(){
         sequence:{type:"array",items:{type:"string"},description:"nomi delle boe nell'ordine del percorso"},
         start_line:obj({pin:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),committee:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),source:{type:"string"}},["pin","committee","source"])}),
       run:function(i){pendingCourse=i;if(window.MRChat)MRChat.showCourse(i);return {status:"mostrato all'utente: aspetta la sua conferma (arriverà come messaggio)"};}},
+    set_entries:{description:"Carica la lista iscritti dell'evento attivo (dal sito della regata, dall'albo o dall'utente): nome, numero velico, classe, MMSI se noto. MaxRace cerca da solo il certificato ORC valido di ogni barca nel database ORC (per numero velico o nome) e dice quali ha trovato e quali no. Serve per la classifica live in compensato.",
+      input_schema:obj({boats:{type:"array",items:obj({name:{type:"string"},sail_no:{type:"string"},cls:{type:"string"},mmsi:{type:"string"}},["name"])},country:{type:"string",description:"nazione dei certificati se il numero velico non la dice, es. ITA"}},["boats"]),
+      run:function(i){return setEntries(i.boats||[],i.country);}},
+    set_scoring:{description:"Il sistema di compenso per la classifica, dalle istruzioni di regata: tot (Time on Time APH), tod (Time on Distance APH), gph, triple_inshore o triple_offshore (Triple Number); wind low/medium/high o auto (dal vento misurato).",
+      input_schema:obj({system:{type:"string",enum:["tot","tod","gph","triple_inshore","triple_offshore"]},wind:{type:"string",enum:["auto","low","medium","high"]}},["system"]),
+      run:function(i){var ev=evActive();if(!ev)throw new Error("nessun evento attivo");ev.scoring={system:i.system,wind:i.wind||"auto"};save("events",events);return {scoring:ev.scoring};}},
+    set_race_start:{description:"L'orario di partenza della prova (ora locale HH:MM:SS di oggi), se non è stato dato con il countdown di MaxRace.",
+      input_schema:obj({time_local:{type:"string"}},["time_local"]),
+      run:function(i){var p=String(i.time_local).split(":"),d=new Date();d.setHours(+p[0],+p[1]||0,+p[2]||0,0);raceStartT=d.getTime();save("raceStart",raceStartT);rankTrack={};return {start:d.toLocaleTimeString("it-IT")};}},
+    live_ranking:{description:"La classifica live in compensato adesso: per ogni barca lato, miglia che mancano, tempo reale stimato all'arrivo, tempo compensato e distacco; le barche senza posizione AIS o senza certificato a parte. È una stima.",
+      input_schema:obj({}),run:function(){return liveRanking();}},
+    show_ranking:{description:"Apre all'utente il pannello della classifica live.",input_schema:obj({}),run:function(){if(window.MRChat)MRChat.hide();showRanking();return {shown:true};}},
     boats:{description:"Le barche salvate in MaxRace (profili): nome, polare, pescaggio, fonte dati e quale è in uso.",
       input_schema:obj({}),run:function(){return {boats:(profiles||[]).map(function(p){var d=p.data||{};return {name:p.name,in_use:p.id===activeId,polar:d.polar?(d.polar.name||"polare custom"):"polare demo",draft_m:d.hull&&fin(d.hull.draft)?d.hull.draft:null,source:srcText(d)};})};}},
     select_boat:{description:"Mette in uso una delle barche salvate (per nome, anche parziale): cambia polare, pescaggio, manovre e la fonte dati di quel profilo. Usalo quando l'utente dice con che barca è.",
@@ -3695,6 +3888,7 @@ var lastR=NaN,gunEvt=null;
 function checkGun(now){
   var r=cdRem(now);
   if(cd.run&&fin(lastR)&&lastR>0&&r<=0){
+    raceStartT=cd.end;save("raceStart",raceStartT);
     if(autoRec&&!rec)recStart("gun");
     var si=startInfo();
     if(si){

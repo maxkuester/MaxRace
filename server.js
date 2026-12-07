@@ -219,6 +219,10 @@ function startServer(opts) {
     req.on("data", (c) => { size += c.length; if (size > 20e6) { req.destroy(); return; } body += c; });
     req.on("end", async () => {
       const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
+      if (process.env.MAXRACE_LLM !== "api") {           // development: through the user's Claude Code, no API credit
+        let b; try { b = JSON.parse(body); } catch (e) { return send(400, { error: { type: "bad_request", message: "bad JSON" } }); }
+        return viaClaudeCode(b).then((m) => send(200, m), (e) => send(e.status || 502, { error: { type: e.type || "claude_code", message: String(e.message || e) } }));
+      }
       try {
         const Anthropic = require("@anthropic-ai/sdk");
         if (!claude) claude = new Anthropic();
@@ -233,6 +237,85 @@ function startServer(opts) {
         if (e instanceof Anthropic.APIError && e.status) return send(e.status, { error: { type: (e.error && e.error.error && e.error.error.type) || "api_error", message: e.message } });
         send(502, { error: { type: "network", message: String((e && e.message) || e) } });
       }
+    });
+  }
+  // ---- development bridge: Claude Code (claude -p) on this Mac, the user's own subscription, no API credit ----
+  // The page sends a Messages API request (system, tools, messages); this turns it into one prompt, asks Claude Code for a
+  // structured answer {text, tool_calls} and returns it shaped like a Messages API response, so the page's tool loop
+  // (llm.js) runs as with the API. Web search and fetch are Claude Code's own WebSearch/WebFetch. Set MAXRACE_LLM=api to
+  // use the API instead (when the product is ready). The CLI: MAXRACE_CLAUDE, else `claude` on the PATH, else the newest
+  // one the Claude desktop app installed.
+  function claudeBin() {
+    if (process.env.MAXRACE_CLAUDE) return process.env.MAXRACE_CLAUDE;
+    for (const d of (process.env.PATH || "").split(path.delimiter).concat([path.join(os.homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"])) {
+      const f = path.join(d, "claude"); if (d && fs.existsSync(f)) return f;
+    }
+    const base = path.join(os.homedir(), "Library/Application Support/Claude/claude-code"), found = [];
+    try {
+      for (const v of fs.readdirSync(base)) for (const h of fs.readdirSync(path.join(base, v))) {
+        const f = path.join(base, v, h, "claude.app/Contents/MacOS/claude");
+        if (fs.existsSync(f)) found.push({ f, t: fs.statSync(f).mtimeMs });
+      }
+    } catch (e) {}
+    found.sort((x, y) => y.t - x.t);
+    return found.length ? found[0].f : null;
+  }
+  function blocksText(c) {
+    if (typeof c === "string") return c;
+    return (c || []).map((x) => {
+      if (x.type === "text") return x.text;
+      if (x.type === "tool_use") return "[chiamo lo strumento " + x.name + " id=" + x.id + " con " + JSON.stringify(x.input) + "]";
+      if (x.type === "tool_result") return "[risultato di id=" + x.tool_use_id + (x.is_error ? " (errore)" : "") + "]: " + (typeof x.content === "string" ? x.content : blocksText(x.content));
+      return "";
+    }).filter(Boolean).join("\n");
+  }
+  function viaClaudeCode(b) {
+    const bin = claudeBin();
+    if (!bin) return Promise.reject(Object.assign(new Error("Claude Code not found on this Mac (set MAXRACE_CLAUDE to its path)"), { status: 503, type: "claude_code_missing" }));
+    const sys = typeof b.system === "string" ? b.system : blocksText(b.system);
+    const tools = (b.tools || []).filter((t) => t.input_schema), web = (b.tools || []).some((t) => /^web_(search|fetch)/.test(t.type || ""));
+    const names = tools.map((t) => t.name);
+    const schema = { type: "object", additionalProperties: false, required: ["text", "tool_calls"], properties: {
+      text: { type: "string", description: "what you say to the user now (empty if you only call tools)" },
+      tool_calls: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "input"], properties: { name: names.length ? { type: "string", enum: names } : { type: "string" }, input: { type: "object" } } } } } };
+    const system = sys + "\n\n# Strumenti dell'app\nPuoi chiamare questi strumenti dell'app MaxRace: li esegue l'app e ti rimanda i risultati nel turno dopo. " +
+      "Per chiamarli mettili in tool_calls (nome e input secondo lo schema); se chiami strumenti, text può restare vuoto o dire cosa stai facendo. " +
+      "Quando hai finito rispondi con text e tool_calls vuoto." + (web ? " Per cercare sul web usa i tuoi strumenti WebSearch e WebFetch." : "") + "\n\n" +
+      tools.map((t) => "## " + t.name + "\n" + (t.description || "") + "\ninput: " + JSON.stringify(t.input_schema)).join("\n\n");
+    const prompt = "Conversazione finora (l'ultimo messaggio è quello a cui rispondi):\n\n" +
+      (b.messages || []).map((m) => (m.role === "user" ? "UTENTE / APP" : "TU (NavigatorAI)") + ":\n" + blocksText(m.content)).join("\n\n");
+    const model = /haiku/.test(b.model || "") ? "haiku" : /sonnet/.test(b.model || "") ? "sonnet" : "opus";
+    const effort = (b.output_config && b.output_config.effort) || b.effort;
+    const args = ["-p", "--output-format", "json", "--json-schema", JSON.stringify(schema), "--system-prompt", system, "--model", model,
+      "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "user",
+      "--tools", web ? "WebSearch,WebFetch" : ""];
+    if (web) args.push("--allowedTools", "WebSearch", "WebFetch");
+    if (effort) args.push("--effort", effort);
+    const env = Object.assign({}, process.env); delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN;   // never the API credit
+    const cwd = path.join(os.tmpdir(), "maxrace-claude"); fs.mkdirSync(cwd, { recursive: true });
+    return new Promise((resolve, reject) => {
+      const cp = require("child_process").spawn(bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+      let out = "", errs = "";
+      const kill = setTimeout(() => cp.kill(), 300000);
+      cp.stdout.on("data", (d) => (out += d)); cp.stderr.on("data", (d) => (errs += d));
+      cp.on("error", (e) => { clearTimeout(kill); reject(e); });
+      cp.on("close", (code) => {
+        clearTimeout(kill);
+        let r; try { r = JSON.parse(out); } catch (e) { return reject(Object.assign(new Error("Claude Code: " + (errs || out || "exit " + code).trim().slice(0, 400)), { status: 502 })); }
+        if (r.is_error) {
+          const m = String(r.result || r.subtype || "error");
+          return reject(Object.assign(new Error("Claude Code: " + m.slice(0, 400)), /log ?in|auth|credential/i.test(m) ? { status: 401, type: "credentials" } : { status: 502 }));
+        }
+        let a = r.structured_output;
+        if (!a) { try { a = JSON.parse(String(r.result).replace(/^```(json)?|```$/g, "").trim()); } catch (e) { a = { text: String(r.result || ""), tool_calls: [] }; } }
+        const calls = (a.tool_calls || []).filter((c) => names.includes(c.name));
+        const content = [];
+        if (a.text) content.push({ type: "text", text: a.text });
+        calls.forEach((c, i) => content.push({ type: "tool_use", id: "toolu_cc" + Date.now().toString(36) + i, name: c.name, input: c.input || {} }));
+        resolve({ id: "cc_" + (r.session_id || Date.now()), type: "message", role: "assistant", model: "claude-code/" + model, content,
+          stop_reason: calls.length ? "tool_use" : "end_turn", usage: { input_tokens: 0, output_tokens: 0 }, via: "claude-code", cost_usd_equivalent: r.total_cost_usd });
+      });
+      cp.stdin.end(prompt);
     });
   }
   function saveRace(req, res) {

@@ -97,7 +97,7 @@
     }).catch(function (e) {
       setStatus("");
       add("assistant", e.code === "network" ? "Non riesco a collegarmi: serve la rete. In regata i comandi vocali funzionano anche offline." :
-        e.code === "auth" ? "Le credenziali per Claude non vanno (chiave o accesso del Mac)." : e.code === "rate" ? "Troppe richieste ora, riprova tra poco." : "Non ho una risposta: " + (e.message || e));
+        e.code === "auth" ? (/Claude Code/.test(e.message || "") ? "Claude Code su questo Mac non ha fatto il login: nel Terminale esegui claude auth login (account claude.ai)." : "Le credenziali per Claude non vanno (chiave o accesso del Mac).") : e.code === "rate" ? "Troppe richieste ora, riprova tra poco." : "Non ho una risposta: " + (e.message || e));
     }).then(function () { busy = false; });
   }
 

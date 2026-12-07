@@ -442,7 +442,7 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
     <span class="pill err" id="logWarn" hidden title="Boat speed sensor">LOG 0 · vento da SOG</span>
     <span class="pill" id="curPill" hidden title="Corrente misurata: COG/SOG meno HDG/BSP (con lo scarroccio), media di circa 90 s, verso dove va"></span>
     <span class="pill hide-sm" id="polarPill" title="Polar in use"><span id="polarText">Demo polar</span></span>
-    <div class="seg vsw" role="group" aria-label="View"><button id="vInst" aria-pressed="true">Dash</button><button id="vMap" aria-pressed="false">Map</button><button id="vBoth" aria-pressed="false" title="Dash numbers and map together"><span class="lg">Dash+Map</span><span class="sm">D+M</span></button><button id="vStart" aria-pressed="false">Start</button><button id="vCam" aria-pressed="false" title="Targets: find the other boats with the phone camera">Cam</button><button id="vMic" aria-pressed="false" title="Ask MaxRace (or press the earphone stem)">🎙</button></div>
+    <div class="seg vsw" role="group" aria-label="View"><button id="vInst" aria-pressed="true" title="Dash numbers (with Map on: both together)">Dash</button><button id="vMap" aria-pressed="false" title="Map (with Dash on: both together)">Map</button><button id="vStart" aria-pressed="false">Start</button><button id="vCam" aria-pressed="false" title="Targets: find the other boats with the phone camera">Cam</button><button id="vMic" aria-pressed="false" title="Ask MaxRace (or press the earphone stem)">🎙</button></div>
     <div class="spacer"></div>
     <button class="btn racebtn" id="raceBtn" title="Record the race and get the post-race report">Race</button>
     <button class="btn" id="refBtn" title="Lock the current mean TWD as reference for the shift trace">Ref TWD</button>
@@ -2029,13 +2029,13 @@ function drawMap(){
 function setView(v){
   view=v;save("view",v);
   var mp=v==="map"||v==="both";$("mapView").hidden=!mp;$("mapView").classList.toggle("combo",v==="both");$("startView").hidden=v!=="start";document.querySelector(".main").hidden=v!=="inst";
-  $("vInst").setAttribute("aria-pressed",v==="inst");$("vMap").setAttribute("aria-pressed",v==="map");$("vBoth").setAttribute("aria-pressed",v==="both");$("vStart").setAttribute("aria-pressed",v==="start");
+  $("vInst").setAttribute("aria-pressed",v==="inst"||v==="both");$("vMap").setAttribute("aria-pressed",mp);$("vStart").setAttribute("aria-pressed",v==="start");
   if(mp){sizeMap();renderMapNums();drawMap();}
   if(v==="start"){if(source==="sim"&&!(line&&line.pin&&line.boat))demoLine();sizeCanvas($("stmap"));renderStart(Date.now());drawStart();}
 }
-$("vInst").onclick=function(){setView("inst");};
-$("vMap").onclick=function(){setView("map");};
-$("vBoth").onclick=function(){setView("both");};
+// Dash and Map are switches: both on is the map with the dash numbers on it; switching one off leaves the other
+$("vInst").onclick=function(){setView(view==="both"?"map":view==="map"?"both":"inst");};
+$("vMap").onclick=function(){setView(view==="both"?"inst":view==="inst"?"both":"map");};
 $("vStart").onclick=function(){setView("start");};
 $("vCam").onclick=function(){if(window.MRTargets)window.MRTargets.open();};
 $("vMic").onclick=function(){if(window.MRVoice)window.MRVoice.listen();};

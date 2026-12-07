@@ -13,7 +13,8 @@
     "server": "node server.js",
     "cap:web": "node scripts/build-native-web.js",
     "vendor": "node scripts/fetch-vendor.js",
-    "cap:sync": "node scripts/fetch-fonts.js && node scripts/fetch-vendor.js && node scripts/build-native-web.js && cap sync"
+    "cap:sync": "node scripts/fetch-fonts.js && node scripts/fetch-vendor.js && node scripts/build-native-web.js && cap sync",
+    "build:mac-listen": "sh scripts/build-mac-listen.sh"
   },
   "devDependencies": {
     "@capacitor/android": "8.6.0",
@@ -47,6 +48,8 @@
       "wx.js",
       "chat.js",
       "calroutine.js",
+      "brief.js",
+      "chartpack.js",
       "depth-liguria.js",
       "hazards-liguria.js",
       "voicepack/**/*",
@@ -90,7 +93,24 @@
         }
       ],
       "category": "public.app-category.sports",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "build/mac/mr-listen",
+          "to": "mr-listen"
+        },
+        {
+          "from": "build/mac/mr-pdftext",
+          "to": "mr-pdftext"
+        }
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "MaxRace ascolta quello che dici a NavigatorAI.",
+        "NSSpeechRecognitionUsageDescription": "MaxRace trasforma in testo quello che dici a NavigatorAI."
+      },
+      "x64ArchFiles": "Contents/Resources/mr-{listen,pdftext}",
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist"
     },
     "linux": {
       "target": [

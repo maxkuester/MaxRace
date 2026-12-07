@@ -96,9 +96,27 @@ function startServer(opts) {
   const o = Object.assign({ port: 8765, host: "0.0.0.0", root: __dirname, page: "maxrace.html", log: (m) => console.log("[maxrace] " + m),
     // finished races are written here; the desktop app passes Documents/MaxRace/Races and a PDF maker
     raceDir: path.join(os.homedir(), "Documents", "MaxRace", "Races"), makePdf: null, reveal: null,
+    // NavigatorAI's documents (briefings) as PDF; the desktop app passes its share menu and a way to open a file
+    docDir: path.join(os.homedir(), "Documents", "MaxRace", "Briefings"), share: null, openFile: null,
+    // speech to text on this computer (the desktop app's mr-listen helper); without it the page says it cannot listen
+    listenBin: null,
+    // the PDF reader (PDFKit text, OCR for scans) for NavigatorAI's read_document; the desktop app passes its copy
+    pdftextBin: path.join(__dirname, "build", "mac", "mr-pdftext"),
+    // chart packs (coast, land, depth, hazards) built for race areas, kept here
+    chartDir: path.join(os.homedir(), "Documents", "MaxRace", "Charts"),
+    // NavigatorAI's log: every conversation turn and every wish (what users asked and it could not do), JSON lines per month
+    navDir: path.join(os.homedir(), "Documents", "MaxRace", "NavigatorAI"),
     // boats, course and start line shared by every screen that opens this program (PC, phones, tablets)
     sharedFile: path.join(os.homedir(), "Documents", "MaxRace", "shared.json") }, opts || {});
   let shared = { ver: 0, data: {} };
+  // the pairing code: phones on the boat network may use NavigatorAI through this computer only with it
+  // (a marina Wi-Fi is shared with strangers). Six digits, made once, kept next to the shared file.
+  const pairFile = path.join(path.dirname(o.sharedFile), "pair.json");
+  let pairCode = "";
+  try { pairCode = JSON.parse(fs.readFileSync(pairFile, "utf8")).code || ""; } catch (e) {}
+  if (!/^\d{6}$/.test(pairCode)) { pairCode = String(require("crypto").randomInt(0, 1e6)).padStart(6, "0"); try { fs.mkdirSync(path.dirname(pairFile), { recursive: true }); fs.writeFileSync(pairFile, JSON.stringify({ code: pairCode })); } catch (e) {} }
+  const isLocal = (ra) => /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra || "");
+  const isLan = (ra) => /^(::ffff:)?(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ra || "") || /^f[cd]|^fe80:/i.test(ra || "");
   try { shared = JSON.parse(fs.readFileSync(o.sharedFile, "utf8")); if (!shared.data) shared = { ver: 0, data: {} }; } catch (e) {}
   let saveT = null;
   const persist = () => {
@@ -119,6 +137,10 @@ function startServer(opts) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     const p = url.pathname;
+    // the phone app (another origin) asks before posting to /claude with the pairing code
+    if (req.method === "OPTIONS") { res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, GET", "Access-Control-Allow-Headers": "content-type, x-maxrace-code", "Access-Control-Max-Age": "600" }); return res.end(); }
+    if (p === "/pair" && isLocal(req.socket.remoteAddress)) return json(res, { code: pairCode, addresses: lanAddresses().map((a) => "http://" + a + ":" + o.port) });
+    if (p === "/pair/check") return json(res, { ok: isLocal(req.socket.remoteAddress) || req.headers["x-maxrace-code"] === pairCode, claude: process.env.MAXRACE_LLM === "api" ? "api" : "claude-code" });
     if (p === "/" || p === "/index.html") return sendFile(res, path.join(o.root, o.page));
     // home-screen icon for phones and tablets ("Add to Home Screen")
     if (p === "/icon.png" || p === "/apple-touch-icon.png") return sendFile(res, path.join(o.root, "build", "icon.png"));
@@ -140,6 +162,7 @@ function startServer(opts) {
     if (p === "/wx.js") return sendFile(res, path.join(o.root, "wx.js"));
     if (p === "/chat.js") return sendFile(res, path.join(o.root, "chat.js"));
     if (p === "/calroutine.js") return sendFile(res, path.join(o.root, "calroutine.js"));
+    if (p === "/brief.js") return sendFile(res, path.join(o.root, "brief.js"));
     if (p === "/depth-liguria.js") return sendFile(res, path.join(o.root, "depth-liguria.js"));
     if (p === "/hazards-liguria.js") return sendFile(res, path.join(o.root, "hazards-liguria.js"));
     if (p.startsWith("/voicepack/")) {
@@ -181,6 +204,12 @@ function startServer(opts) {
     if (p === "/status") return json(res, source.status);
     if (p === "/race/save" && req.method === "POST") return saveRace(req, res);
     if (p === "/claude" && req.method === "POST") return postClaude(req, res);
+    if (p.startsWith("/stt")) return stt(p, req, res);
+    if (p === "/navlog" && req.method === "POST") return navLog(req, res);
+    if (p === "/read-doc" && req.method === "POST") return readDoc(req, res);
+    if (p === "/chart" && req.method === "POST") return chartPack(req, res);
+    if (p === "/chartpack.js") return sendFile(res, path.join(o.root, "chartpack.js"));
+    if ((p === "/doc-pdf" || p === "/share" || p === "/open-file") && req.method === "POST") return postDoc(p, req, res);
     if (p === "/shared" && req.method === "GET") {
       const v = Number(url.searchParams.get("v") || -1);
       return json(res, v === shared.ver ? { ver: shared.ver, same: true } : shared);
@@ -214,11 +243,12 @@ function startServer(opts) {
   let claude = null;
   function postClaude(req, res) {
     const ra = req.socket.remoteAddress || "";
-    if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra)) { res.writeHead(403); return res.end("Claude through this computer is for this computer only"); }
+    // this computer, or a phone/tablet on the boat network that knows the pairing code
+    if (!isLocal(ra) && !(isLan(ra) && req.headers["x-maxrace-code"] === pairCode)) { res.writeHead(403, { "Access-Control-Allow-Origin": "*" }); return res.end("NavigatorAI through this computer: pairing code needed (MaxRace on the Mac › Help › Open on a tablet or phone)"); }
     let body = "", size = 0;
     req.on("data", (c) => { size += c.length; if (size > 20e6) { req.destroy(); return; } body += c; });
     req.on("end", async () => {
-      const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
+      const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }); res.end(JSON.stringify(obj)); };
       if (process.env.MAXRACE_LLM !== "api") {           // development: through the user's Claude Code, no API credit
         let b; try { b = JSON.parse(body); } catch (e) { return send(400, { error: { type: "bad_request", message: "bad JSON" } }); }
         return viaClaudeCode(b).then((m) => send(200, m), (e) => send(e.status || 502, { error: { type: e.type || "claude_code", message: String(e.message || e) } }));
@@ -317,6 +347,137 @@ function startServer(opts) {
       });
       cp.stdin.end(prompt);
     });
+  }
+  // NavigatorAI's documents, on this computer only: /doc-pdf {name, html} prints the PDF into docDir and answers {file};
+  // /share {file} opens the system share menu on it (Mail, Messages, WhatsApp, AirDrop), /open-file {file} opens it.
+  // Only files inside docDir are shared or opened.
+  function postDoc(p, req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra)) { res.writeHead(403); return res.end("this computer only"); }
+    let body = "", size = 0;
+    req.on("data", (c) => { size += c.length; if (size > 30e6) { req.destroy(); return; } body += c; });
+    req.on("end", async () => {
+      try {
+        const j = JSON.parse(body), dir = path.resolve(o.docDir);
+        if (p === "/doc-pdf") {
+          if (!o.makePdf) return json(res, { ok: false, error: "no PDF printer here" }, 501);
+          const name = String(j.name || "Briefing").replace(/[\\/:*?"<>|\x00-\x1f]+/g, "").replace(/^\.+/, "").trim().slice(0, 100) || "Briefing";
+          fs.mkdirSync(dir, { recursive: true });
+          const h = path.join(dir, name + ".html"), f = path.join(dir, name + ".pdf");
+          fs.writeFileSync(h, String(j.html || ""), "utf8");
+          await o.makePdf(h, f);
+          return json(res, { ok: true, file: f });
+        }
+        const f = path.resolve(String(j.file || ""));
+        if (!f.startsWith(dir + path.sep) || !fs.existsSync(f)) return json(res, { ok: false, error: "not a MaxRace document" }, 400);
+        const fn = p === "/share" ? o.share : o.openFile;
+        if (!fn) return json(res, { ok: false, error: "not available here" }, 501);
+        await fn(f);
+        json(res, { ok: true });
+      } catch (e) { json(res, { ok: false, error: String(e.message || e) }, 500); }
+    });
+  }
+  // NavigatorAI's log: POST /navlog {kind: "turn"|"wish", ...} from this computer or a paired phone; appended to
+  // <navDir>/turns-YYYY-MM.jsonl or wishes-YYYY-MM.jsonl. What works and what users miss: the list of what to build next.
+  function navLog(req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!isLocal(ra) && !(isLan(ra) && req.headers["x-maxrace-code"] === pairCode)) { res.writeHead(403, { "Access-Control-Allow-Origin": "*" }); return res.end("pairing code needed"); }
+    let body = "", size = 0;
+    req.on("data", (c) => { size += c.length; if (size > 2e6) { req.destroy(); return; } body += c; });
+    req.on("end", () => {
+      try {
+        const j = JSON.parse(body), kind = j.kind === "wish" ? "wish" : "turn";
+        j.from = isLocal(ra) ? "mac" : "phone " + ra.replace(/^::ffff:/, "");
+        fs.mkdirSync(o.navDir, { recursive: true });
+        fs.appendFileSync(path.join(o.navDir, (kind === "wish" ? "wishes" : "turns") + "-" + new Date().toISOString().slice(0, 7) + ".jsonl"), JSON.stringify(j) + "\n");
+        json(res, { ok: true });
+      } catch (e) { json(res, { ok: false, error: String(e.message || e) }, 400); }
+    });
+  }
+  // A chart pack for a box (chartpack.js): built from OpenStreetMap, EMODnet/ETOPO and OpenSeaMap the first time,
+  // then served from chartDir (rebuilt after 90 days). POST /chart {box: {s, w, n, e}, fresh}; this computer or a paired phone.
+  const chartBusy = {};
+  function chartPack(req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!isLocal(ra) && !(isLan(ra) && req.headers["x-maxrace-code"] === pairCode)) { res.writeHead(403, { "Access-Control-Allow-Origin": "*" }); return res.end("pairing code needed"); }
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 1e4) req.destroy(); });
+    req.on("end", async () => {
+      try {
+        const j = JSON.parse(body), b = j.box || {}, r2 = (v) => Math.round(v * 100) / 100;
+        const box = { s: r2(b.s), w: r2(b.w), n: r2(b.n), e: r2(b.e) };
+        if (![box.s, box.w, box.n, box.e].every(Number.isFinite) || box.n <= box.s || box.e <= box.w || box.n - box.s > 1.2 || box.e - box.w > 1.6) return json(res, { ok: false, error: "area non valida (al massimo circa 1° per lato)" }, 400);
+        const id = [box.s, box.w, box.n, box.e].map((v) => v.toFixed(2)).join("_"), f = path.join(o.chartDir, id + ".json");
+        if (!j.fresh && fs.existsSync(f) && Date.now() - fs.statSync(f).mtimeMs < 90 * 86400000) { res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }); return fs.createReadStream(f).pipe(res); }
+        if (!chartBusy[id]) chartBusy[id] = require("./chartpack").build(box, { id, log: (m) => o.log("chart " + id + ": " + m) }).finally(() => { delete chartBusy[id]; });
+        const pack = await chartBusy[id];
+        fs.mkdirSync(o.chartDir, { recursive: true }); fs.writeFileSync(f, JSON.stringify(pack));
+        json(res, pack);
+      } catch (e) { json(res, { ok: false, error: String(e.message || e) }, 502); }
+    });
+  }
+  // NavigatorAI's read_document: POST /read-doc {url, from_page, to_page} from this computer or a paired phone.
+  // Downloads the document here (no CORS, any site) and gives back its text: a PDF through mr-pdftext (PDFKit, OCR for
+  // scanned pages), a web page as plain text. Pages are returned up to ~60k characters; ask for later pages with from_page.
+  function readDoc(req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!isLocal(ra) && !(isLan(ra) && req.headers["x-maxrace-code"] === pairCode)) { res.writeHead(403, { "Access-Control-Allow-Origin": "*" }); return res.end("pairing code needed"); }
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 1e5) req.destroy(); });
+    req.on("end", async () => {
+      const fail = (m, code) => json(res, { ok: false, error: m }, code || 200);
+      try {
+        const j = JSON.parse(body), u = new URL(String(j.url || ""));
+        if (!/^https?:$/.test(u.protocol)) return fail("solo indirizzi http(s)");
+        if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1)/.test(u.hostname)) return fail("indirizzo locale non permesso");
+        const r = await fetch(u, { redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (Macintosh) MaxRace/1.0 race-documents", Accept: "application/pdf,text/html,*/*" }, signal: AbortSignal.timeout(45000) });
+        if (!r.ok) return fail("il sito risponde HTTP " + r.status);
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 40e6) return fail("documento troppo grande");
+        const from = Math.max(1, j.from_page | 0 || 1), to = Math.max(from, j.to_page | 0 || 9999);
+        if (buf.slice(0, 5).toString() === "%PDF-") {
+          if (!fs.existsSync(o.pdftextBin)) return fail("lettore PDF non disponibile su questo computer");
+          const tmp = path.join(os.tmpdir(), "maxrace-doc-" + Date.now() + ".pdf"); fs.writeFileSync(tmp, buf);
+          const outp = await new Promise((ok, ko) => require("child_process").execFile(o.pdftextBin, [tmp, "120"], { maxBuffer: 50e6, timeout: 120000 }, (e, so) => { fs.unlink(tmp, () => {}); e && !so ? ko(e) : ok(so); }));
+          const d = JSON.parse(outp); if (d.error) return fail(d.error);
+          let chars = 0, last = from - 1; const pages = [];
+          for (let i = from; i <= Math.min(to, d.pages.length); i++) { const t = d.pages[i - 1].replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim(); if (chars + t.length > 60000 && pages.length) break; pages.push({ page: i, text: t }); chars += t.length; last = i; }
+          return json(res, { ok: true, kind: "pdf", url: r.url, title: d.title || "", page_count: d.page_count, pages, ocr_pages: d.ocr, more_from_page: last < d.pages.length ? last + 1 : null });
+        }
+        const html = buf.toString("utf8");
+        const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "";
+        const links = [...html.matchAll(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)].map((m) => { try { return { text: m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120), url: new URL(m[1], r.url).href }; } catch (e) { return null; } })
+          .filter((x) => x && /\.pdf($|\?)|document|notice|instruction|bando|istruzion|comunicat|avis|results|download/i.test(x.url + " " + x.text)).slice(0, 80);
+        const text = html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, " ").replace(/<br\s*\/?>|<\/(p|div|li|tr|h\d)>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim().slice(0, 40000);
+        json(res, { ok: true, kind: "html", url: r.url, title: title.trim(), text, document_links: links });
+      } catch (e) { fail("non riesco a leggere il documento: " + String(e.message || e)); }
+    });
+  }
+  // Listening for NavigatorAI's voice mode in the desktop app: POST /stt/start runs the helper, GET /stt gives
+  // {listening, partial, final, error} (the page asks a few times a second), POST /stt/stop ends it. This computer only.
+  let sttP = null, sttS = { listening: false, partial: "", final: null, error: null, n: 0 };
+  function stt(p, req, res) {
+    const ra = req.socket.remoteAddress || "";
+    if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra)) { res.writeHead(403); return res.end("this computer only"); }
+    if (p === "/stt" && req.method === "GET") return json(res, sttS);
+    if (p === "/stt/stop") { if (sttP) sttP.kill(); return json(res, { ok: true }); }
+    if (p !== "/stt/start") return json(res, { ok: false }, 404);
+    const bin = o.listenBin;
+    if (!bin || !fs.existsSync(bin)) return json(res, { ok: false, error: "no speech recognition on this computer" }, 501);
+    if (sttP) { try { sttP.kill(); } catch (e) {} }
+    const me = sttS = { listening: true, partial: "", final: null, error: null, n: sttS.n + 1 };
+    const cp = sttP = require("child_process").spawn(bin, ["it-IT", "8"], { stdio: ["ignore", "pipe", "pipe"] });
+    let buf = "";
+    cp.stdout.on("data", (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        try { const j = JSON.parse(line); if (j.partial != null) me.partial = j.partial; if (j.final != null) me.final = j.final; if (j.error) me.error = j.error; } catch (e) {}
+      }
+    });
+    cp.on("error", (e) => { me.error = String(e.message || e); me.listening = false; });
+    cp.on("close", () => { me.listening = false; if (me.final == null && !me.error) me.final = me.partial; if (sttP === cp) sttP = null; });
+    json(res, { ok: true, n: me.n });
   }
   function saveRace(req, res) {
     let body = "", size = 0;
@@ -427,7 +588,7 @@ function startServer(opts) {
       if (e.code === "EADDRINUSE" && tries < 20) { tries++; port++; server.listen(port, o.host); }
       else reject(e);
     });
-    server.listen(port, o.host, () => resolve({ server, source, port: server.address().port, addresses: lanAddresses() }));
+    server.listen(port, o.host, () => resolve({ server, source, port: server.address().port, addresses: lanAddresses(), pairCode }));
   });
 }
 

@@ -9,6 +9,7 @@
     "scrollEnabled": false
   },
   "android": {
-    "path": "native/android"
+    "path": "native/android",
+    "allowMixedContent": true
   }
 }

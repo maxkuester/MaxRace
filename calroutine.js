@@ -15,7 +15,7 @@
   function save(k, v) { try { localStorage.setItem("mrcal." + k, JSON.stringify(v)); } catch (e) {} }
   function el(tag, css, html) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (html != null) e.innerHTML = html; return e; }
 
-  var ov = null, body, stepEl, barEl, liveEl, listEl, timer = 0, run = null;
+  var ov = null, body, stepEl, aimEl, barEl, liveEl, listEl, timer = 0, run = null;
   var PHASES = [
     { kind: "speed", title: "Velocità e bussola", what: "Rotta costante 45 s, poi la rotta opposta, due volte. La corrente si annulla nella coppia.", minutes: 6 },
     { kind: "manoeuvres", title: "Manovre", what: "Bolina 30 s, virata, bolina 30 s, poggia al traverso, orza di bolina.", minutes: 5 },
@@ -29,9 +29,10 @@
     body = el("div", "flex:1;overflow-y:auto;padding:16px;max-width:720px;width:100%;margin:0 auto;box-sizing:border-box");
     listEl = el("div", "display:flex;gap:8px;margin-bottom:16px");
     stepEl = el("div", "font-size:26px;line-height:1.3;font-weight:700;margin:12px 0");
+    aimEl = el("div", "display:none;align-items:center;gap:18px;margin:4px 0 14px;padding:14px 18px;border-radius:14px;border:2px solid var(--line,#333)");
     barEl = el("div", "height:14px;border-radius:7px;background:var(--line,#222);overflow:hidden", "<div style='height:100%;width:0;background:var(--accent,#2f7de1);transition:width .4s'></div>");
     liveEl = el("div", "margin-top:16px;font-size:18px;opacity:.85;font-variant-numeric:tabular-nums");
-    body.appendChild(listEl); body.appendChild(stepEl); body.appendChild(barEl); body.appendChild(liveEl);
+    body.appendChild(listEl); body.appendChild(stepEl); body.appendChild(aimEl); body.appendChild(barEl); body.appendChild(liveEl);
     ov.appendChild(head); ov.appendChild(body); document.body.appendChild(ov);
   }
   function phaseList(active, done) {
@@ -48,6 +49,15 @@
       barEl.firstChild.style.width = hold ? Math.min(100, 100 * (c.since || 0) / hold) + "%" : "0";
       barEl.style.visibility = hold ? "visible" : "hidden";
     }
+    // what to hold: the course (speed) or the wind angle (manoeuvres), and how far off you are
+    var a = c && c.aim, d3 = function (v) { return ("00" + Math.round(((v % 360) + 360) % 360)).slice(-3) + "°"; };
+    if (a && fin(a.target)) {
+      var col = a.ok ? "#18a058" : "#e8912c", big = a.kind === "hdg" ? "TIENI " + d3(a.target) : "TWA " + Math.round(a.target) + "°";
+      var now = a.kind === "hdg" ? "HDG " + (fin(a.now) ? d3(a.now) : "--") : "TWA " + (fin(a.now) ? Math.round(a.now) + "°" : "--");
+      var hint = a.why ? a.why : a.ok ? "in rotta ✓" : !fin(a.off) ? "" : a.kind === "hdg" ? "porta la prua " + Math.round(Math.abs(a.off)) + "° a " + (a.off > 0 ? "sinistra" : "dritta") : (a.off > 0 ? "orza " : "poggia ") + Math.round(Math.abs(a.off)) + "°";
+      aimEl.style.display = "flex"; aimEl.style.borderColor = col;
+      aimEl.innerHTML = "<div style='font-size:44px;font-weight:800;letter-spacing:.02em'>" + big + "</div><div style='font-size:20px;line-height:1.3'><div style='opacity:.8'>" + now + "</div><div style='color:" + col + ";font-weight:700'>" + hint + "</div></div>";
+    } else aimEl.style.display = "none";
     var f = function (v, d) { return fin(v) ? v.toFixed(d) : "--"; };
     liveEl.innerHTML = "HDG " + f(S.hdg, 0) + "° · COG " + f(S.cog, 0) + "° · BSP " + f(S.bsp, 1) + " · SOG " + f(S.sog, 1) + " · TWA " + f(S.twa, 0) + "° · TWS " + f(S.tws, 1);
   }

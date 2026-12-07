@@ -56,9 +56,12 @@
 
   // one Messages API call with the typed errors (shared by the assistant and the document finder)
   // key "local": the page was opened from the MaxRace server on this computer, which calls Claude with this Mac's credentials
+  // key "mac:<url>|<code>": a phone on the boat network, through the Mac's MaxRace (paired with its code)
   function postJson(f, body, key) {
-    if (key === "local") {
-      return f("/claude", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(function (e) { throw err("network", "network: " + (e && e.message)); }).then(function (r) {
+    var mac = /^mac:/.test(key) ? key.slice(4).split("|") : null;
+    if (key === "local" || mac) {
+      var hd = { "content-type": "application/json" }; if (mac) hd["x-maxrace-code"] = mac[1];
+      return f((mac ? mac[0].replace(/\/+$/, "") : "") + "/claude", { method: "POST", headers: hd, body: JSON.stringify(body) }).catch(function (e) { throw err("network", "network: " + (e && e.message)); }).then(function (r) {
         if (r.ok) return r.json();
         return r.text().then(function (t) { var code = r.status === 401 || r.status === 403 ? "auth" : r.status === 429 ? "rate" : r.status >= 500 ? "server" : "request"; throw err(code, "HTTP " + r.status + ": " + t.slice(0, 300), { status: r.status }); });
       });

@@ -36,11 +36,13 @@
     if (st.onSay) st.onSay(text);
     var m = M();
     // the tactician's own voice when the voice pack has every piece of this sentence; else the phone's voice
-    if (cfg.myVoice && window.MRVoicePack && window.MRVoicePack.play(text, !!opts.flush)) { if (m && m.native) m.nat({ cmd: "audioOn" }); return; }
-    if (m && m.native) { m.nat({ cmd: "say", text: text, flush: !!opts.flush }); return; }
-    if (!window.speechSynthesis) return;
+    var est = function () { if (opts.onEnd) setTimeout(opts.onEnd, 700 + text.split(/\s+/).length * 380); };   // about 2.6 words a second
+    if (cfg.myVoice && window.MRVoicePack && window.MRVoicePack.play(text, !!opts.flush)) { if (m && m.native) m.nat({ cmd: "audioOn" }); est(); return; }
+    if (m && m.native) { m.nat({ cmd: "say", text: text, flush: !!opts.flush }); est(); return; }
+    if (!window.speechSynthesis) { est(); return; }
     if (opts.flush) speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text); u.lang = "it-IT"; u.rate = 1.05;
+    if (opts.onEnd) { var done = false, fire = function () { if (!done) { done = true; opts.onEnd(); } }; u.onend = fire; u.onerror = fire; }
     var vs = speechSynthesis.getVoices().filter(function (x) { return /^it/i.test(x.lang); });
     var v = vs.filter(function (x) { return /premium|enhanced|migliorat|natural|neural/i.test(x.name); })[0] || vs[0]; if (v) u.voice = v;
     speechSynthesis.speak(u);
@@ -61,28 +63,58 @@
   function lengths(m) { if (cfg.unit === "m") return marginM(m); var l = Math.abs(m) / cfg.boatLen; return l < 1 ? "meno di una lunghezza" : Math.round(l) === 1 ? "una lunghezza" : Math.round(l) + " lunghezze"; }
 
   // ---------- listening ----------
-  function listen() {
+  // capture(fn): listen once and give what is heard to fn (NavigatorAI's conversation), not to the voice commands;
+  // fn("") when nothing was heard. Electron (the Mac app) has no speech recognition: fn(null) at once.
+  function capture(fn) {
+    var m = M();
+    if (!(m && m.native) && !MAC_APP && !(window.SpeechRecognition || window.webkitSpeechRecognition)) { fn(null); return; }
+    st.capture = fn; listen(true);
+  }
+  // the Mac app: Electron cannot listen, the MaxRace server runs Apple's speech recognition (mr-listen) and the page reads it
+  var MAC_APP = /Electron/.test(navigator.userAgent) && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  function macListen() {
+    var seen = "", gen = (st.macGen = (st.macGen || 0) + 1);
+    var fail = function (msg) { st.listening = false; st.lastErr = msg; state(); var f = st.capture; st.capture = null; if (f) f(null); else say(msg); };
+    fetch("/stt/start", { method: "POST" }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); }); }).then(function () {
+      var tick = function () {
+        if (gen !== st.macGen) return;
+        fetch("/stt").then(function (r) { return r.json(); }).then(function (j) {
+          if (gen !== st.macGen) return;
+          if (j.error) return fail(j.error);
+          if (j.partial && j.partial !== seen) { seen = j.partial; heard({ text: seen, final: false }); }
+          if (j.final != null) return heard({ text: j.final, final: true });
+          setTimeout(tick, 150);
+        }).catch(function () { setTimeout(tick, 400); });
+      };
+      tick();
+    }).catch(function (e) { fail("Non riesco ad ascoltare: " + e.message); });
+  }
+  function stopListen() { st.macGen = (st.macGen || 0) + 1; if (MAC_APP) fetch("/stt/stop", { method: "POST" }).catch(function () {}); st.listening = false; st.capture = null; state(); }
+  function listen(keepCapture) {
+    if (keepCapture !== true) st.capture = null;
     var m = M(); hush();
     st.listening = true; state();
     if (m && m.native) { m.nat({ cmd: "listen" }); return; }
+    if (MAC_APP) return macListen();
     var R = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!R) { st.listening = false; state(); say("Il riconoscimento vocale non c'è in questo browser. Usa l'app MaxRace."); return; }
-    var r = new R(); r.lang = "it-IT"; r.interimResults = false; r.maxAlternatives = 1;
-    r.onresult = function (e) { heard({ text: e.results[0][0].transcript, final: true }); };
-    r.onerror = function () { st.listening = false; state(); };
-    r.onend = function () { st.listening = false; state(); };
+    var r = new R(); r.lang = "it-IT"; r.interimResults = !!st.capture; r.maxAlternatives = 1;   // the conversation shows the words as they come
+    r.onresult = function (e) { var x = e.results[e.results.length - 1]; heard({ text: x[0].transcript, final: !r.interimResults || x.isFinal }); };
+    r.onerror = function () { st.listening = false; state(); var f = st.capture; st.capture = null; if (f) f(""); };
+    r.onend = function () { st.listening = false; state(); var f = st.capture; st.capture = null; if (f) f(""); };
     r.start();
   }
   function heard(o) {
     console.log("[voice] heard", JSON.stringify(o));
     st.heard = o.text || ""; st.heardAt = Date.now();
+    if (o.final && st.capture) { var f = st.capture; st.capture = null; st.listening = false; state(); f(st.heard); return; }
     if (o.final) { st.listening = false; state(); if (st.heard) answer(st.heard); else say("Non ho sentito."); }
     else state();
   }
   function state() { if (st.onState) st.onState({ listening: st.listening, heard: st.heard, watching: !!st.watch }); }
   window.MRN = window.MRN || {};
   window.MRN.heard = heard;
-  window.MRN.voiceState = function (o) { console.log("[voice] state", JSON.stringify(o)); if (o && o.error) { st.listening = false; state(); say(o.error); } if (o && o.stem) listen(); };
+  window.MRN.voiceState = function (o) { console.log("[voice] state", JSON.stringify(o)); if (o && o.error) { st.listening = false; state(); var f = st.capture; st.capture = null; if (f) f(""); else say(o.error); } if (o && o.stem) listen(); };
 
   // ---------- understanding ----------
   function answer(q) {
@@ -477,7 +509,9 @@
         if (!c.told && Date.now() - c.started > 20000) { c.told = true; say("Misuro, tieni la bolina."); }
         return;
       }
-      c.since = p.wait(S) ? c.since + 1 : 0;
+      var okW = !!p.wait(S); c.since = okW ? c.since + 1 : 0;
+      var tg = M().tgt && fin(S.tws) ? M().tgt(S.tws) : null, up = c.step < 3, tw = up ? (tg && tg.up && fin(tg.up.twa) ? tg.up.twa : 42) : 90;
+      c.aim = { kind: "twa", target: tw, now: fin(S.twa) ? Math.abs(S.twa) : NaN, off: fin(S.twa) ? Math.abs(S.twa) - tw : NaN, ok: okW };
       if (c.since >= p.hold) { if (p.done) p.done(S); c.step++; c.told = false; next(); }
     }, 1000);
     next(); state();
@@ -500,18 +534,30 @@
     st.calAsk = Date.now(); var cb = c.onDone; st.cal = null; state(); if (cb) cb(rec);
   }
   // guided speed and compass calibration: steady on one course, then the opposite one, twice. The page pairs the runs (speedcal.js).
+  function deg3v(d) { return ("00" + Math.round(wrap360(d))).slice(-3).split("").join(" "); }   // 225 -> "2 2 5", the way courses are said on board
   function speedCalibrate(onDone) {
     var m = M(); if (!m || !m.speedCal) return;
     if (st.cal) { calEnd("Calibrazione interrotta."); return; }
-    var c = st.cal = { kind: "speed", hold: 45, step: 0, since: 0, t0: Date.now(), ref: NaN, started: Date.now() }, HOLD = 45;
-    var steps = [
+    var c = st.cal = { kind: "speed", hold: 45, step: 0, since: 0, t0: Date.now(), ref: NaN, started: Date.now() }, HOLD = 45, TOL = 5;
+    // the course to hold: a beam reach (wind 90° from the bow), the side nearer the present heading, rounded to 5°;
+    // the opposite course is then a beam reach on the other tack, so speed through the water is the same both ways
+    var S0 = M().own(), r5 = function (x) { return wrap360(Math.round(x / 5) * 5); };
+    if (fin(S0.twd) && fin(S0.hdg)) { var a = wrap360(S0.twd + 90), b = wrap360(S0.twd - 90); c.base = r5(Math.abs(wrap180(S0.hdg - a)) <= Math.abs(wrap180(S0.hdg - b)) ? a : b); }
+    else if (fin(S0.hdg)) c.base = r5(S0.hdg);
+    var course = function (rel) { return deg3v(wrap360(c.base + rel)); };
+    var steps = fin(c.base) ? [
+      { say: "Calibrazione velocità. Rotta " + course(0) + ", al traverso. Tienila quarantacinque secondi.", rel: 0 },
+      { say: "Ora la rotta opposta: " + course(180) + ". Tienila quarantacinque secondi.", rel: 180 },
+      { say: "Di nuovo rotta " + course(0) + ", quarantacinque secondi.", rel: 0 },
+      { say: "E ancora rotta " + course(180) + ", quarantacinque secondi.", rel: 180 }
+    ] : [
       { say: "Calibrazione velocità. Tieni una rotta costante per quarantacinque secondi.", rel: 0 },
       { say: "Ora la rotta opposta: gira di centottanta gradi e tieni costante quarantacinque secondi.", rel: 180 },
       { say: "Di nuovo la prima rotta, quarantacinque secondi.", rel: 0 },
       { say: "E ancora la rotta opposta, quarantacinque secondi.", rel: 180 }
     ];
     c.steps = steps;
-    function say1() { c.since = 0; c.ref = NaN; c.started = Date.now(); say(steps[c.step].say, { flush: true }); }
+    function say1() { c.since = 0; c.ref = NaN; c.started = Date.now(); c.offSince = 0; c.nudged = 0; c.half = false; say(steps[c.step].say, { flush: true }); }
     function finish() {
       clearInterval(c.tick);
       // the page closes a run a few seconds after it ends: wait for it, then read the result
@@ -529,7 +575,23 @@
       if (!st.cal) return;
       var S = M().own(), p = steps[c.step]; if (!p) return;
       if (Date.now() - c.started > 180000) { say("Salto questo passo."); c.step++; if (c.step >= steps.length) finish(); else say1(); return; }
-      if (!fin(S.hdg) || !(S.sog >= 3)) { c.since = 0; return; }
+      if (!fin(S.hdg) || !(S.sog >= 3)) { c.since = 0; c.aim = fin(c.base) ? { kind: "hdg", target: wrap360(c.base + p.rel), now: S.hdg, ok: false, why: "serve più velocità (almeno 3 nodi)" } : null; return; }
+      if (fin(c.base)) {
+        // a set course: count the seconds within ±5°, say which way to steer when off for 4 s (not more than every 8 s)
+        var tgt = wrap360(c.base + p.rel), off = wrap180(S.hdg - tgt), ok = Math.abs(off) <= TOL;
+        c.aim = { kind: "hdg", target: tgt, now: S.hdg, off: off, ok: ok };
+        if (ok) {
+          c.offSince = 0; c.since++;
+          if (!c.half && c.since === Math.round(HOLD / 2)) { c.half = true; say("Bene così, metà."); }
+        } else {
+          if (c.since >= 10) say("Rotta persa, ricomincio il conteggio.");
+          c.since = 0; c.offSince++;
+          var now = Date.now();
+          if (c.offSince >= 4 && now - (c.nudged || 0) > 8000 && Math.abs(off) <= 60) { c.nudged = now; say("Più a " + (off > 0 ? "sinistra" : "dritta") + ", " + Math.round(Math.abs(off)) + " gradi."); }
+        }
+        if (c.since >= HOLD) { c.step++; if (c.step >= steps.length) finish(); else say1(); }
+        return;
+      }
       if (!fin(c.ref)) {
         // first step: any steady course; the others: the first course turned by 180 degrees (or the same again)
         if (c.step === 0) c.ref = S.hdg;
@@ -728,7 +790,7 @@
   function wakeOn(on) { var m = M(); if (m && m.native) m.nat({ cmd: "wake", on: !!on }); }
 
   window.MRVoice = {
-    listen: listen, say: say, answer: answer, markCmd: markCmd, askClaude: askClaude, snapshot: snapshot, goWatch: goWatch, goInfo: goInfo, tackAsk: tackAsk, tackWatch: tackWatch, calibrate: calibrate, speedCalibrate: speedCalibrate, speedApply: speedApplyV, calApply: calApplyV, cfg: cfg, st: st, stemOn: stemOn, llmSetKey: llmSetKey, llmHasKey: function () { return !!llmKey(); }, llmGetKey: llmKey, latency: latency,
+    listen: listen, capture: capture, stopListen: stopListen, hush: hush, say: say, answer: answer, markCmd: markCmd, askClaude: askClaude, snapshot: snapshot, goWatch: goWatch, goInfo: goInfo, tackAsk: tackAsk, tackWatch: tackWatch, calibrate: calibrate, speedCalibrate: speedCalibrate, speedApply: speedApplyV, calApply: calApplyV, cfg: cfg, st: st, stemOn: stemOn, llmSetKey: llmSetKey, llmHasKey: function () { return !!llmKey(); }, llmGetKey: llmKey, latency: latency,
     set: function (k, v) { cfg[k] = v; save(k, v); if (k === "stem") stemOn(v); if (k === "wake") wakeOn(v); },
     init: function () { if (cfg.stem) stemOn(true); if (cfg.wake) wakeOn(true); if (window.MRVoicePack) window.MRVoicePack.load("voicepack/").then(function (j) { if (st.onPack) st.onPack(j); }).catch(function () { if (st.onPack) st.onPack(null); }); }
   };

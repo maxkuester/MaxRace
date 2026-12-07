@@ -7,3 +7,6 @@ native/www/
 vendor/
 voicepack/
 native/android/app/src/main/assets/model-it/
+
+# the Mac listening helper, built by scripts/build-mac-listen.sh
+build/mac/

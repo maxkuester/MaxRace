@@ -2,7 +2,7 @@
 // The built-in server opens the NMEA source (TCP/UDP) and serves the dashboard,
 // so the separate bridge is no longer needed.
 "use strict";
-const { app, BrowserWindow, Menu, shell, dialog, globalShortcut } = require("electron");
+const { app, BrowserWindow, Menu, shell, dialog, globalShortcut, ShareMenu } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { startServer, lanAddresses } = require("./server");
@@ -14,7 +14,7 @@ async function makePdf(htmlFile, pdfFile) {
   const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
   try {
     await w.loadFile(htmlFile);
-    const data = await w.webContents.printToPDF({ pageSize: "A4", printBackground: true });
+    const data = await w.webContents.printToPDF({ pageSize: "A4", printBackground: true, preferCSSPageSize: true });   // a page's own @page size (briefings: A4 landscape)
     await fs.promises.writeFile(pdfFile, data);
   } finally {
     w.destroy();
@@ -34,6 +34,15 @@ if (!app.requestSingleInstanceLock()) {
         raceDir: path.join(app.getPath("documents"), "MaxRace", "Races"),
         sharedFile: path.join(app.getPath("userData"), "shared.json"),
         makePdf, reveal: (dir) => shell.openPath(dir),
+        docDir: path.join(app.getPath("documents"), "MaxRace", "Briefings"),
+        navDir: path.join(app.getPath("documents"), "MaxRace", "NavigatorAI"),
+        chartDir: path.join(app.getPath("documents"), "MaxRace", "Charts"),
+        // NavigatorAI's ears: Apple speech recognition in a small helper (Electron has none)
+        pdftextBin: app.isPackaged ? path.join(process.resourcesPath, "mr-pdftext") : path.join(__dirname, "build", "mac", "mr-pdftext"),
+        listenBin: app.isPackaged ? path.join(process.resourcesPath, "mr-listen") : path.join(__dirname, "build", "mac", "mr-listen"),
+        openFile: (f) => shell.openPath(f),
+        // the macOS share menu at the mouse (Mail, Messages, WhatsApp, AirDrop...); elsewhere the file in its folder
+        share: (f) => { if (process.platform === "darwin" && ShareMenu && win) { win.focus(); new ShareMenu({ filePaths: [f] }).popup({ window: win }); } else shell.showItemInFolder(f); },
       });
     } catch (e) {
       dialog.showErrorBox("MaxRace", "Could not start the data server: " + e.message);
@@ -63,6 +72,7 @@ if (!app.requestSingleInstanceLock()) {
           let urls = wifi.map((a) => `http://${a}:${srv.port}`).join("\n");
           if (hot.length) urls += (urls ? "\n\n" : "") + `This computer is on the iPhone hotspot (${hot[0]}): the phone cannot open MaxRace that way. Connect the computer and the phone to the same Wi-Fi.`;
           if (!ads.length) urls = "No network found. Connect this computer to the boat or home Wi-Fi first.";
+          else urls += "\n\nNavigatorAI on the phone app (through this Mac): in NavigatorAI choose «Collega il Mac», enter " + (wifi.length ? `http://${wifi[0]}:${srv.port}` : "the address above") + " and the code " + srv.pairCode + ".";
           dialog.showMessageBox(win, { type: "info", title: "MaxRace on other devices", message: "On a tablet or phone on the same network, open:", detail: urls });
         }},
         { role: "toggleDevTools" },

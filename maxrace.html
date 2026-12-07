@@ -218,6 +218,9 @@ html,body{touch-action:manipulation}   /* no double-tap zoom: the page never zoo
 .vsw .sm{display:none}
 .mapview.combo{grid-template-columns:minmax(0,1fr) minmax(0,.62fr)}
 .mapview.combo .mapnums{grid-template-rows:repeat(7,minmax(0,1fr))}
+/* Map alone is only the map: no numbers beside it (Dash + Map shows both) */
+.mapview:not(.combo){grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}
+.mapview:not(.combo) .mapnums{display:none!important}
 .mapview.combo .mapnums .cx{display:block}
 .mapview.combo .mapnums .val{font-size:min(80cqh,40cqw)}
 .mapview.combo .mapnums .bsp .val,.mapview.combo #tm-vmg .val{font-size:min(84cqh,44cqw)}
@@ -1006,6 +1009,11 @@ dialog.repdlg{width:min(940px,98vw);height:94vh;max-height:94vh}
       <p>How much the numbers are smoothed. Left is calmer, right reacts faster.</p>
       <input type="range" id="damp" min="0.08" max="1" step="0.02" style="width:100%">
     </div>
+    <div>
+      <h3>Layline average</h3>
+      <p>The laylines use the wind averaged over the last <b id="laySecV">30</b> s, so they move with the wind and not with every puff.</p>
+      <input type="range" id="laySec" min="5" max="120" step="5" style="width:100%">
+    </div>
   </div>
 </dialog>
 
@@ -1078,31 +1086,116 @@ var areas=load("areas",[]);
   AREAS_PRESET.forEach(function(a){areas.forEach(function(x){if(x.id===a.id&&x.until!==a.until){x.until=a.until;ch=true;}});});
   save("areaSeen",seen);if(ch)save("areas",areas);
 })();
-// the coastline (coast-liguria.js, OpenStreetMap): decoded once into [lat,lon] lines with their bounding boxes
-var coastLines=null;
-function coast(){
-  if(coastLines||!window.MR_COAST)return coastLines||[];
-  coastLines=window.MR_COAST.lines.map(function(e){var pts=[],la=0,lo=0,b=[90,180,-90,-180];for(var i=0;i<e.length;i+=2){la+=e[i];lo+=e[i+1];var p=[la/1e5,lo/1e5];pts.push(p);
-    b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1]);}return {p:pts,b:b};});
-  return coastLines;
+// Charts: the coast, land, depth and hazards of each race area (chartpack.js). Liguria is built in (coast-liguria.js,
+// depth-liguria.js, hazards-liguria.js); other areas are built by the Mac for the active event and kept in IndexedDB.
+// Each chart: {id, box, d (depth grid header), g (depth codes), coast [{p,b}], land [{p,b}], hazards, raster}
+var charts=[];
+// map colours: land solid and warm, sea blue getting darker with depth, water too shallow for the boat orange
+var MAPC={land:[86,72,52,255],shoal:[240,138,36,225],d10:[64,140,205,150],d20:[40,104,165,120],d30:[26,74,125,95],deep:[14,44,80,80],coast:"#D9C49A"};
+window.addEventListener("load",function(){chartsInit();chartsLoad().then(function(){var ev=evActive();if(ev&&fin(ev.lat))ensureChart(ev.lat,ev.lon,ev.radius_nm);if(typeof drawMap==="function")drawMap();});});
+function lineBox(pts){var b=[90,180,-90,-180];pts.forEach(function(p){b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1]);});return {p:pts,b:b};}
+function chartAdd(pk){
+  var c={id:pk.id,box:pk.box,made:pk.made||0,attrib:pk.attrib||"",hazards:pk.hazards||[],raster:null,
+    coast:(pk.coast||[]).map(lineBox),land:(pk.land||[]).map(lineBox),d:null,g:null};
+  if(pk.depth){c.d=pk.depth;c.g=MRChart.rleDecode(pk.depth.rle,pk.depth.rows*pk.depth.cols);}
+  charts=charts.filter(function(x){return x.id!==c.id;});charts.push(c);
+  charts.sort(function(a,b){return (a.id==="liguria")-(b.id==="liguria")||b.made-a.made;});   // downloaded areas first, newest first
+  return c;
 }
-// the depth grid (depth-liguria.js, EMODnet): decoded once; depthAt -> metres (30.5 = deeper), -1 = land, null = outside the grid
-var depthGrid=null;
-function depthData(){
-  if(depthGrid||!window.MR_DEPTH)return depthGrid;
-  var D=window.MR_DEPTH,bin=atob(D.rle),g=new Uint8Array(D.rows*D.cols),k=0;
-  for(var i=0;i+1<bin.length;i+=2){var v=bin.charCodeAt(i),n=bin.charCodeAt(i+1);g.fill(v,k,k+n);k+=n;}
-  depthGrid={g:g,D:D};return depthGrid;
+var chartsInited=false;
+function chartsInit(){
+  if(chartsInited||!window.MRChart)return;chartsInited=true;
+  if(!window.MR_DEPTH&&!window.MR_COAST)return;
+  var D=window.MR_DEPTH,lines=window.MR_COAST?window.MR_COAST.lines.map(function(e){var pts=[],la=0,lo=0;for(var i=0;i<e.length;i+=2){la+=e[i];lo+=e[i+1];pts.push([la/1e5,lo/1e5]);}return pts;}):[];
+  var box={s:43.75,w:7.45,n:44.45,e:10.10};
+  var pk={id:"liguria",box:box,made:0,depth:D?{lat0:D.lat0,lon0:D.lon0,step:D.step,rows:D.rows,cols:D.cols,rle:D.rle}:null,coast:lines,land:[],
+    hazards:window.MR_HAZARDS?window.MR_HAZARDS.list:[],attrib:"Costa e pericoli © OpenStreetMap · fondale © EMODnet · non per navigazione"};
+  var c=chartAdd(pk);
+  // land polygons from the coastline, with the depth grid saying what is land where the coast leaves the box
+  try{c.land=MRChart.assembleLand(lines,box,function(la,lo){var v=chartCode(c,la,lo);return v==null?null:v===255;}).map(lineBox);}catch(e){}
 }
+function chartCode(c,lat,lon){
+  var D=c.d;if(!D)return null;var r=Math.floor((D.lat0-lat)/D.step),k=Math.floor((lon-D.lon0)/(D.stepLon||D.step));
+  if(r<0||k<0||r>=D.rows||k>=D.cols)return null;return c.g[r*D.cols+k];
+}
+function coast(){chartsInit();var out=[];charts.forEach(function(c){out=out.concat(c.coast);});return out;}
+// depthAt -> metres (30.5 = deeper), -1 = land, null = no chart here; the first chart (newest download) that covers the point
 function depthAt(lat,lon){
-  var z=depthData();if(!z)return null;var D=z.D,r=Math.floor((D.lat0-lat)/D.step),c=Math.floor((lon-D.lon0)/D.step);
-  if(r<0||c<0||r>=D.rows||c>=D.cols)return null;var v=z.g[r*D.cols+c];return v===255?-1:v/2;
+  chartsInit();
+  for(var i=0;i<charts.length;i++){var v=chartCode(charts[i],lat,lon);if(v!=null)return v===255?-1:v/2;}
+  return null;
+}
+function depthData(){return charts.length&&charts[0].d?{D:charts[0].d,g:charts[0].g}:null;}   // older callers
+// a chart for the race area: built by the Mac (this one, or the boat Mac a phone is paired with), kept in IndexedDB
+function chartBase(){var m=null;try{m=JSON.parse(localStorage.getItem("mrc.mac")||"null");}catch(e){}
+  if(/^(localhost|127\.0\.0\.1)$/.test(location.hostname)&&/^http/.test(location.protocol))return {url:"",code:null};
+  return m&&m.url?{url:m.url,code:m.code}:null;}
+function chartCovers(box){return charts.some(function(c){return c.box.s<=box.s+0.01&&c.box.n>=box.n-0.01&&c.box.w<=box.w+0.01&&c.box.e>=box.e-0.01;});}
+var chartLoading={};
+function ensureChart(lat,lon,radiusNm,force){
+  if(!fin(lat)||!fin(lon))return Promise.resolve(null);
+  var r=Math.max(4,Math.min(30,radiusNm||12))/60,k=Math.cos(lat*D2R),box={s:lat-r,n:lat+r,w:lon-r/k,e:lon+r/k};
+  if(!force&&chartCovers(box))return Promise.resolve("have");
+  var base=chartBase();if(!base)return Promise.resolve(null);
+  var key=box.s.toFixed(2)+box.w.toFixed(2);if(chartLoading[key])return chartLoading[key];
+  toast("Preparo la carta dell'area (costa, fondali, pericoli)…");
+  var hd={"content-type":"application/json"};if(base.code)hd["x-maxrace-code"]=base.code;
+  return chartLoading[key]=fetch(base.url+"/chart",{method:"POST",headers:hd,body:JSON.stringify({box:box,fresh:!!force})}).then(function(r){return r.json();}).then(function(pk){
+    delete chartLoading[key];
+    if(!pk||pk.ok===false||!pk.box)throw new Error(pk&&pk.error||"nessuna carta");
+    chartAdd(pk);idb("readwrite",function(st){return st.put(pk,"chart:"+pk.id);}).catch(function(){});
+    toast("Carta dell'area pronta");if(typeof drawMap==="function")drawMap();return "new";
+  }).catch(function(e){delete chartLoading[key];toast("Carta non disponibile: "+e.message);return null;});
+}
+// Relief on land: hill shading from the AWS Terrain Tiles (Mapzen/Tilezen "terrarium" PNG, global, public, about 30 m at
+// zoom 12), light from the north-west, slightly lighter with height. Made once per chart in the page (works on phones too),
+// resampled from Web Mercator to the chart's lat/lon box, kept in IndexedDB as an image.
+var reliefBusy={};
+function reliefFor(c){
+  if(c.relief||reliefBusy[c.id]||!c.box)return;
+  reliefBusy[c.id]=true;
+  idb("readonly",function(st){return st.get("relief:"+c.id);}).then(function(url){
+    if(url){var im=new Image();im.onload=function(){c.relief=im;if(typeof drawMap==="function")drawMap();};im.src=url;return;}
+    return reliefMake(c).then(function(url2){if(!url2)return;idb("readwrite",function(st){return st.put(url2,"relief:"+c.id);}).catch(function(){});
+      var im=new Image();im.onload=function(){c.relief=im;if(typeof drawMap==="function")drawMap();};im.src=url2;});
+  }).catch(function(){}).then(function(){delete reliefBusy[c.id];});
+}
+function reliefMake(c){
+  var b=c.box,tx=function(lon,z){return (lon+180)/360*Math.pow(2,z);},ty=function(lat,z){var r=lat*D2R;return (1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*Math.pow(2,z);};
+  var z=12;while(z>8&&(Math.ceil(tx(b.e,z))-Math.floor(tx(b.w,z)))*(Math.ceil(ty(b.s,z))-Math.floor(ty(b.n,z)))>64)z--;
+  var x0=Math.floor(tx(b.w,z)),x1=Math.floor(tx(b.e,z)),y0=Math.floor(ty(b.n,z)),y1=Math.floor(ty(b.s,z));
+  var mos=document.createElement("canvas");mos.width=(x1-x0+1)*256;mos.height=(y1-y0+1)*256;var mx=mos.getContext("2d",{willReadFrequently:true});
+  var jobs=[];for(var X=x0;X<=x1;X++)for(var Y=y0;Y<=y1;Y++)jobs.push([X,Y]);
+  return Promise.all(jobs.map(function(t){return new Promise(function(ok){var im=new Image();im.crossOrigin="anonymous";
+    im.onload=function(){mx.drawImage(im,(t[0]-x0)*256,(t[1]-y0)*256);ok(true);};im.onerror=function(){ok(false);};
+    im.src="https://s3.amazonaws.com/elevation-tiles-prod/terrarium/"+z+"/"+t[0]+"/"+t[1]+".png";});})).then(function(r){
+    if(!r.some(Boolean))return null;
+    var src=mx.getImageData(0,0,mos.width,mos.height).data,SW=mos.width;
+    var elev=function(px,py){px=Math.max(0,Math.min(SW-1,px|0));py=Math.max(0,Math.min(mos.height-1,py|0));var o=(py*SW+px)*4;return src[o]*256+src[o+1]+src[o+2]/256-32768;};
+    // output: a lat/lon grid over the box, about the tile resolution
+    var latM=(b.n-b.s)*111120,mPx=156543.03*Math.cos((b.n+b.s)/2*D2R)/Math.pow(2,z),OH=Math.min(2200,Math.round(latM/mPx)),OW=Math.min(2600,Math.round((b.e-b.w)*111120*Math.cos((b.n+b.s)/2*D2R)/mPx));
+    var out=document.createElement("canvas");out.width=OW;out.height=OH;var ox=out.getContext("2d"),od=ox.createImageData(OW,OH),P=od.data;
+    var cellM=mPx,L=MAPC.land,az=315*D2R,alt=45*D2R,lx=Math.sin(az)*Math.cos(alt),ly=Math.cos(az)*Math.cos(alt),lz=Math.sin(alt);
+    for(var j=0;j<OH;j++){var lat=b.n-(j+0.5)/OH*(b.n-b.s),py=(ty(lat,z)-y0)*256;
+      for(var i=0;i<OW;i++){var lon=b.w+(i+0.5)/OW*(b.e-b.w),px=(tx(lon,z)-x0)*256,e0=elev(px,py),o=(j*OW+i)*4;
+        if(e0<=0.5){P[o+3]=0;continue;}
+        var dzx=(elev(px+1,py)-elev(px-1,py))/(2*cellM),dzy=(elev(px,py-1)-elev(px,py+1))/(2*cellM);   // east and north slopes
+        var nx=-dzx*2,ny=-dzy*2,nz=1,nl=Math.hypot(nx,ny,nz),sh=Math.max(0,(nx*lx+ny*ly+nz*lz)/nl);       // slopes exaggerated x2
+        var hh=Math.min(1,e0/1200),f=0.45+0.85*sh;
+        P[o]=Math.min(255,L[0]*f+hh*60);P[o+1]=Math.min(255,L[1]*f+hh*55);P[o+2]=Math.min(255,L[2]*f+hh*45);P[o+3]=255;}}
+    ox.putImageData(od,0,0);return out.toDataURL("image/png");
+  });
+}
+function chartsLoad(){
+  return idb("readonly",function(st){return st.getAllKeys();}).then(function(keys){
+    return Promise.all((keys||[]).filter(function(k){return /^chart:/.test(k);}).map(function(k){return idb("readonly",function(st){return st.get(k);}).then(function(pk){if(pk)chartAdd(pk);});}));
+  }).catch(function(){});
 }
 // water the boat must keep out of: draft + safety margin (Settings > Routing), per boat
 var hull=load("hull",{draft:2,margin:1.5});
 function minDepth(){return (fin(hull.draft)?hull.draft:2)+(fin(hull.margin)?hull.margin:1.5);}
 // OpenSeaMap hazards: rocks and reefs always; wrecks and obstructions only when they are awash or known shallower than we draw
-function hazardList(){return window.MR_HAZARDS?window.MR_HAZARDS.list:[];}
+function hazardList(){chartsInit();var out=[];charts.forEach(function(c){out=out.concat(c.hazards);});return out;}
 function hazardBlocks(h){var dep=parseFloat(h[4]);if(h[2]==="r"||h[2]==="f")return true;if(/awash|dry|covers|part/.test(h[3]))return true;return fin(dep)&&dep<minDepth();}
 function hazardRadius(h){return h[2]==="f"?120:h[2]==="r"?60:40;}   // metres kept clear around it
 function hazardNear(lat,lon,extra){
@@ -1237,7 +1330,7 @@ function bearDist(lat1,lon1,lat2,lon2){
 }
 function simStep(dt){
   sim.t+=dt; var t=sim.t;
-  if(!sim.bot){sim.bot={lat:43.60,lon:7.40};sim.top=dest(43.60,7.40,225,1.6);sim.lat=sim.bot.lat;sim.lon=sim.bot.lon;}
+  if(!sim.bot){var sa=/[?&]simAt=(-?[\d.]+),(-?[\d.]+)/.exec(location.search);sim.bot=sa?{lat:+sa[1],lon:+sa[2]}:{lat:43.60,lon:7.40};/* ?simAt=lat,lon: the simulator starts there (testing) */sim.top=dest(sim.bot.lat,sim.bot.lon,225,1.6);sim.lat=sim.bot.lat;sim.lon=sim.bot.lon;}
   sim.gust=Math.max(-2,Math.min(3,sim.gust+(Math.random()-0.5)*0.6));
   var tws=12+2.4*Math.sin(t/140)+sim.gust+(Math.random()-0.5)*0.4;
   var twd=wrap360(225+7*Math.sin(t/95)+3*Math.sin(t/27)+(Math.random()-0.5)*1.5);
@@ -1530,7 +1623,7 @@ function perfNow(){
   if(!fin(S.tws)||!fin(S.twa)||!fin(S.bsp))return NaN;
   var T=targets(S.tws),g=Math.abs(S.twa)<90?T.up:T.dn;return g.bsp>0.1?S.bsp/g.bsp:NaN;
 }
-function histRow(t){return {t:t,twd:S.twd,tws:S.tws,vmg:vmgNow(),vmc:vmcNow(),lat:S.lat,lon:S.lon,p:perfNow()};}
+function histRow(t){return {t:t,twd:S.twd,tws:S.tws,cog:S.cog,vmg:vmgNow(),vmc:vmcNow(),lat:S.lat,lon:S.lon,p:perfNow()};}
 function seedSim(){
   var now=Date.now();hist=[];ais={};sim={t:0,side:1,leg:"up",lastTack:-60,gust:0};
   for(var i=1800;i>0;i--){simStep(1);smooth();hist.push(histRow(now-i*1000));}
@@ -1709,14 +1802,25 @@ function hitLay(M,head,lay){
   var sd=(-M[0]*v[1]+v[0]*M[1])/det,t=(u[0]*M[1]-u[1]*M[0])/det;
   return {d:sd,past:sd<0&&t>0,hit:sd>0&&t>0,pt:[u[0]*sd,u[1]*sd]};
 }
+// Laylines from a steadier wind: TWD (circular) and TWS averaged over the last LAY_SEC seconds of the 1 s history,
+// and this tack's COG over the last 10 s. The instant values jump every second with waves and gusts; the laylines should
+// move with the wind, not with each puff. Settings › Display: Layline average.
+var LAY_SEC=load("laySec",30);
+function layWind(){
+  var now=Date.now(),x=0,y=0,ws=0,n=0,cx=0,cy=0,nc=0;
+  for(var i=hist.length-1;i>=0&&now-hist[i].t<=Math.max(LAY_SEC,10)*1000;i--){var r=hist[i],age=now-r.t;
+    if(age<=LAY_SEC*1000&&fin(r.twd)&&fin(r.tws)){x+=Math.sin(r.twd*D2R);y+=Math.cos(r.twd*D2R);ws+=r.tws;n++;}
+    if(age<=10000&&fin(r.cog)){cx+=Math.sin(r.cog*D2R);cy+=Math.cos(r.cog*D2R);nc++;}}
+  return {twd:n>=3?wrap360(Math.atan2(x,y)*R2D):S.twd,tws:n>=3?ws/n:S.tws,cog:nc>=3?wrap360(Math.atan2(cx,cy)*R2D):S.cog};
+}
 function layInfo(){
   var mk=markPos();
   if(!mk||!fin(S.lat)||!fin(S.twd)||!fin(S.tws)||!fin(S.twa))return null;
-  var bd=bearDist(S.lat,S.lon,mk.lat,mk.lon),up=Math.abs(wrap180(bd.b-S.twd))<90;
-  var M=[Math.sin(bd.b*D2R)*bd.d,Math.cos(bd.b*D2R)*bd.d],side=S.twa>=0?1:-1,dirs=layDirs(S.twd,S.tws,up);
-  var T=targets(S.tws),g=up?T.up:T.dn;
-  var here=hitLay(M,fin(S.cog)?S.cog:S.hdg,side>0?dirs.p:dirs.s);
-  var og=overGround(wrap360(S.twd+side*g.twa),g.bsp,curLive());
+  var w=layWind(),bd=bearDist(S.lat,S.lon,mk.lat,mk.lon),up=Math.abs(wrap180(bd.b-w.twd))<90;
+  var M=[Math.sin(bd.b*D2R)*bd.d,Math.cos(bd.b*D2R)*bd.d],side=S.twa>=0?1:-1,dirs=layDirs(w.twd,w.tws,up);
+  var T=targets(w.tws),g=up?T.up:T.dn;
+  var here=hitLay(M,fin(w.cog)?w.cog:S.hdg,side>0?dirs.p:dirs.s);
+  var og=overGround(wrap360(w.twd+side*g.twa),g.bsp,curLive());
   var there=hitLay(M,og.h,side>0?dirs.s:dirs.p);
   if(here){here.spd=S.sog;here.mode="this tack";}
   if(there){there.spd=og.v;there.mode="after tack";there.pen=up?tackCost(S.tws):0;}   // the tack costs seconds: added to the time of the layline after tacking
@@ -1795,15 +1899,52 @@ function drawMap(){
   for(var gx=gx0;gx<=gx1;gx+=step){var a=sc([gx,0]);ctx.moveTo(a[0],0);ctx.lineTo(a[0],H);}
   for(var gy=gy0;gy<=gy1;gy+=step){var b=sc([0,gy]);ctx.moveTo(0,b[1]);ctx.lineTo(W,b[1]);}
   ctx.stroke();
-  // water too shallow for this boat (draft + margin) and land from the depth grid: shaded cells, when they are big enough to see
+  // the chart: sea in depth bands, water too shallow for this boat (draft + margin) in orange, land solid, the coast line
   (function(){
-    var z=depthData();if(!z)return;var D=z.D,cell=D.step*60*s;if(cell<2.5*d)return;
-    var la0=lat0+(cy-H/2/s)/60,la1=lat0+(cy+H/2/s)/60,lo0=lon0+(cx-W/2/s)/(60*k),lo1=lon0+(cx+W/2/s)/(60*k);
-    var r0=Math.max(0,Math.floor((D.lat0-la1)/D.step)),r1=Math.min(D.rows-1,Math.ceil((D.lat0-la0)/D.step)),c0=Math.max(0,Math.floor((lo0-D.lon0)/D.step)),c1=Math.min(D.cols-1,Math.ceil((lo1-D.lon0)/D.step));
-    if(r1<r0||c1<c0||(r1-r0)*(c1-c0)>250000)return;
-    var need=minDepth()*2;
-    for(var r=r0;r<=r1;r++)for(var c=c0;c<=c1;c++){var v=z.g[r*D.cols+c];if(v>=need&&v!==255)continue;
-      var a=sc(nm(D.lat0-r*D.step,D.lon0+c*D.step));ctx.fillStyle=v===255?"rgba(140,120,90,0.35)":"rgba(227,150,43,0.30)";ctx.fillRect(a[0],a[1],cell+0.5,cell+0.5);}
+    chartsInit();
+    var la0=lat0+(cy-H/2/s)/60,la1=lat0+(cy+H/2/s)/60,lo0=lon0+(cx-W/2/s)/(60*k),lo1=lon0+(cx+W/2/s)/(60*k),need=minDepth();
+    var vis=charts.filter(function(c){return !(c.box.n<la0||c.box.s>la1||c.box.e<lo0||c.box.w>lo1);}).reverse();   // newest on top
+    vis.forEach(function(c){
+      var D=c.d;if(!D)return;
+      if(!c.raster||c.raster.need!==need){
+        var cv=document.createElement("canvas");cv.width=D.cols;cv.height=D.rows;var cx2=cv.getContext("2d"),im=cx2.createImageData(D.cols,D.rows),px=im.data,nd=need*2;
+        for(var i=0;i<c.g.length;i++){var v=c.g[i],o=i*4,C;
+          C=v===255?MAPC.land:v<nd?MAPC.shoal:v<20?MAPC.d10:v<40?MAPC.d20:v<61?MAPC.d30:MAPC.deep;
+          px[o]=C[0];px[o+1]=C[1];px[o+2]=C[2];px[o+3]=C[3];}
+        cx2.putImageData(im,0,0);c.raster={cv:cv,need:need};
+      }
+      var a=sc(nm(D.lat0,D.lon0)),b=sc(nm(D.lat0-D.rows*D.step,D.lon0+D.cols*(D.stepLon||D.step)));
+      // zoomed in, a cell is many pixels: soften the steps between depth bands (the land polygons stay sharp on top)
+      var cellPx=Math.abs(b[0]-a[0])/D.cols,cellPy=Math.abs(b[1]-a[1])/D.rows;
+      // only the cells on screen (plus a margin), so the blur and the scaling cost the screen, not the whole chart
+      var sx0=Math.max(0,Math.floor(-a[0]/cellPx)-2),sy0=Math.max(0,Math.floor(-a[1]/cellPy)-2),sx1=Math.min(D.cols,Math.ceil((W-a[0])/cellPx)+2),sy1=Math.min(D.rows,Math.ceil((H-a[1])/cellPy)+2);
+      if(sx1<=sx0||sy1<=sy0)return;
+      ctx.save();ctx.imageSmoothingEnabled=true;if(cellPx>3)ctx.filter="blur("+Math.min(12,cellPx*0.45).toFixed(1)+"px)";
+      ctx.drawImage(c.raster.cv,sx0,sy0,sx1-sx0,sy1-sy0,a[0]+sx0*cellPx,a[1]+sy0*cellPy,(sx1-sx0)*cellPx,(sy1-sy0)*cellPy);ctx.restore();
+    });
+    // land: the polygons from the coastline, solid, and the coast as a clear line
+    ctx.fillStyle="rgb("+MAPC.land.slice(0,3).join(",")+")";ctx.beginPath();
+    vis.forEach(function(c){c.land.forEach(function(l){if(l.b[2]<la0||l.b[0]>la1||l.b[3]<lo0||l.b[1]>lo1)return;
+      l.p.forEach(function(p,i){var z=sc(nm(p[0],p[1]));if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});ctx.closePath();});});
+    ctx.fill("nonzero");
+    vis.forEach(function(c){
+      if(!c.relief){reliefFor(c);return;}
+      var a=sc(nm(c.box.n,c.box.w)),b=sc(nm(c.box.s,c.box.e));
+      ctx.save();if(c.land.length){ctx.beginPath();c.land.forEach(function(l){l.p.forEach(function(p,i){var z=sc(nm(p[0],p[1]));if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});ctx.closePath();});ctx.clip("nonzero");}
+      ctx.imageSmoothingEnabled=true;ctx.drawImage(c.relief,a[0],a[1],b[0]-a[0],b[1]-a[1]);ctx.restore();
+    });
+    ctx.strokeStyle=MAPC.coast;ctx.lineWidth=1.6*d;ctx.lineJoin="round";ctx.beginPath();
+    vis.forEach(function(c){c.coast.forEach(function(l){if(l.b[2]<la0||l.b[0]>la1||l.b[3]<lo0||l.b[1]>lo1)return;
+      l.p.forEach(function(p,i){var z=sc(nm(p[0],p[1]));if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});});});
+    ctx.stroke();
+    if(vis.length){
+      // legend: what the colours mean for this boat
+      var lx=8*d,ly=H-34*d,sw=12*d;ctx.font="600 "+(11*d)+"px Barlow, sans-serif";ctx.textAlign="left";ctx.textBaseline="middle";
+      [[MAPC.land,"terra"],[MAPC.shoal,"< "+need.toFixed(1).replace(".",",")+" m (pescaggio + margine)"],[MAPC.d10,"< 10 m"],[MAPC.d20,"10–20 m"]].forEach(function(q){
+        ctx.fillStyle="rgba("+q[0].slice(0,3).join(",")+","+Math.max(0.85,q[0][3]/255)+")";ctx.fillRect(lx,ly-sw/2,sw,sw);ctx.fillStyle=col("--ink");ctx.fillText(q[1],lx+sw+4*d,ly);lx+=sw+10*d+ctx.measureText(q[1]).width;});
+      ctx.textBaseline="alphabetic";
+      ctx.fillStyle=col("--muted");ctx.font=(9*d)+"px Barlow, sans-serif";ctx.textAlign="right";ctx.fillText(vis[vis.length-1].attrib||"",W-6*d,H-6*d);
+    }
   })();
   // rocks, reefs, wrecks, obstructions (OpenSeaMap)
   (function(){
@@ -1813,17 +1954,7 @@ function drawMap(){
       ctx.beginPath();ctx.arc(a[0],a[1],Math.max(4*d,hazardRadius(h)/1852*s),0,6.2832);ctx.stroke();
       ctx.fillStyle=ctx.strokeStyle;ctx.font="700 "+(10*d)+"px Barlow, sans-serif";ctx.textAlign="center";ctx.fillText({r:"✚",w:"⚓︎",o:"✕",f:"≋"}[h[2]]||"✕",a[0],a[1]+3.5*d);});
   })();
-  // the coast: a thin line, only the parts near the view
-  (function(){
-    var la0=lat0+(cy-H/2/s)/60,la1=lat0+(cy+H/2/s)/60,lo0=lon0+(cx-W/2/s)/(60*k),lo1=lon0+(cx+W/2/s)/(60*k);
-    ctx.strokeStyle=col("--muted");ctx.lineWidth=1.5*d;ctx.lineJoin="round";ctx.beginPath();
-    coast().forEach(function(c){
-      if(c.b[2]<la0||c.b[0]>la1||c.b[3]<lo0||c.b[1]>lo1)return;
-      c.p.forEach(function(p,i){var z=sc(nm(p[0],p[1]));if(i)ctx.lineTo(z[0],z[1]);else ctx.moveTo(z[0],z[1]);});
-    });
-    ctx.stroke();
-    if(coastLines&&coastLines.length){ctx.fillStyle=col("--muted");ctx.font=(9*d)+"px Barlow, sans-serif";ctx.textAlign="right";ctx.fillText("Costa e pericoli © OpenStreetMap · fondale © EMODnet · non per navigazione",W-6*d,H-6*d);}
-  })();
+
   // closed areas: red, hatched
   liveAreas().forEach(function(a){
     var q=a.pts.map(function(p){return sc(nm(p[0],p[1]));});
@@ -1864,7 +1995,7 @@ function drawMap(){
   // laylines from the mark, with the cone they swept over the last 10 minutes
   if(mxy&&fin(S.twd)&&fin(S.tws)){
     var m0=sc(mxy),bm=bearDist(S.lat,S.lon,mk.lat,mk.lon).b,upMark=Math.abs(wrap180(bm-S.twd))<90;
-    var cur=layDirs(S.twd,S.tws,upMark),L=Math.max(4,3*Math.hypot(mxy[0],mxy[1]));
+    var lw=layWind(),cur=layDirs(lw.twd,lw.tws,upMark),L=Math.max(4,3*Math.hypot(mxy[0],mxy[1]));
     var rng={s:[0,0],p:[0,0]},nowT=Date.now();
     hist.forEach(function(h){
       if(nowT-h.t>600000||!fin(h.twd)||!fin(h.tws))return;
@@ -2438,7 +2569,7 @@ window.MRT={own:function(){return S;},targets:targetsIn,nat:nat,native:NATIVE,
   // for the voice (voice.js): what it reads out
   tgt:function(w){return targets(w);},route:function(){return routeRes&&routeRes.ok?{eta:routeRes.eta,hours:routeRes.hours,tacks:routeRes.tacks,sailedNm:routeRes.sailedNm,directNm:routeRes.directNm,src:routeRes.src}:null;},forecast:function(lat,lon,t){return gribAt(lat,lon,t);},gribInfo:function(){return gribInfo();},hist:function(){return hist;},ais:function(){return ais;},cam:function(){return camTargets;},dest:dest,
   startInfo:function(){return startInfo();},cdRem:function(){return cdRem(Date.now());},ping:function(w){ping(w);},
-  layInfo:function(){return layInfo();},curLive:function(){return curLive();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
+  layInfo:function(){return layInfo();},docLoad:docLoad,charts:function(){chartsInit();return charts.map(function(c){return {id:c.id,box:c.box,land:c.land.length,coast:c.coast.length,hazards:c.hazards.length,depth:c.d?c.d.cols+"x"+c.d.rows:null};});},ensureChart:ensureChart,curLive:function(){return curLive();},dtwBtw:function(){return dtwBtw();},hdgFromCog:function(){return hdgFromCog;},calRecord:calRecord,calHistory:function(){return calHist;},areaHistory:areaHistory,chatTools:chatTools,chatApplyCourse:chatApplyCourse,evActive:evActive,wxModels:function(){return wx?Object.keys(wx.models):[];},wxUse:wxUse,depthAt:depthAt,minDepth:minDepth,hazardNear:hazardNear,logPts:function(r,lines){return natLogPts(r,lines);},reportHtml:function(r,trim){return reportHtml(r,raceAnalysis(r,trim));},polarName:function(){return P.name;},areaNear:function(){return fin(S.lat)?areaNear(S.lat,S.lon):null;},bspFromSog:function(){return bspFromSog;},perfNow:function(){return perfNow();},vmc:function(){return vmcNow();},
   setCD:function(sec){setCD(sec);$("cdStop").textContent="Stop";},
   calib:function(){return {sum:calSummary(),store:calStore(),sim:source==="sim"};},calOn:function(f){calListeners.push(f);},raceDocs:function(){return rdDocs;},speedCal:function(){return speedSummary().summary;},speedApply:function(){return speedApply();},calApply:function(){return calApply();},
   twdMean:function(s){return twdMean(s);},tackCross:function(){return tackCross();},fleetBoats:function(){return fleetBoats();},entries:function(){return entries;},
@@ -2810,6 +2941,24 @@ function wxCurrentAt(t,la,lo){if(!wx||!wx.current)return null;var c=MRGrib.sampl
 function localT(t){var d=new Date(t);return d.toLocaleDateString("it-IT",{weekday:"short",day:"numeric"})+" "+d.toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"});}
 // the tools the conversation (chat.js) can use; they read and change the app as the tactician would, marks only after a yes
 var pendingCourse=null;
+// a chart for a NavigatorAI document: each loaded model at the event centre (or the boat), hourly
+function docChart(c){
+  if(!wx)return null;
+  var ev=evActive(),la=ev&&fin(ev.lat)?ev.lat:S.lat,lo=ev&&fin(ev.lon)?ev.lon:S.lon;if(!fin(la))return null;
+  var t0=Date.now();if(c.from_local&&/^\d{1,2}:\d{2}$/.test(c.from_local)){var d=new Date();var hm=c.from_local.split(":");d.setHours(+hm[0],+hm[1],0,0);t0=d.getTime();}
+  t0=Math.ceil(t0/3600000)*3600000;var n=Math.max(2,Math.min(48,Math.round(c.hours||8)+1)),times=[];for(var k=0;k<n;k++)times.push(t0+k*3600000);
+  if(c.kind==="current"){
+    if(!wx.current)return null;
+    var cv=times.map(function(t){var q=MRGrib.sample(wx.current,la,lo,t);return q?+(Math.hypot(q.u,q.v)*KN).toFixed(2):null;});
+    return {kind:"current",unit:"nodi",label:"Corrente superficiale",times:times,series:[{name:"Corrente",values:cv}]};
+  }
+  var series=Object.keys(wx.models).map(function(m){var f=wx.models[m];return {name:f.label||m,values:times.map(function(t){var q=MRGrib.sample(f,la,lo,t);if(!q)return null;return c.kind==="wind_direction"?Math.round(q.twd_deg):+q.tws_kn.toFixed(1);})};})
+    .filter(function(x){return x.values.some(function(v){return v!=null;});});
+  if(!series.length)return null;
+  return {kind:c.kind,unit:c.kind==="wind_direction"?"gradi, da dove viene":"nodi",label:c.kind==="wind_direction"?"Direzione del vento per modello":"Intensità del vento per modello",times:times,series:series};
+}
+function docSave(doc){idb("readwrite",function(st){return st.put(doc,"doc:"+doc.id);}).catch(function(){});}
+function docLoad(id){return idb("readonly",function(st){return st.get("doc:"+id);});}
 function chatTools(){
   var obj=function(p,req){return {type:"object",properties:p,required:req||[],additionalProperties:false};};
   return {
@@ -2834,7 +2983,8 @@ function chatTools(){
         if(!e){e={id:id};events.push(e);}
         ["name","place","lat","lon","start_date","end_date","radius_nm","notice_board_url","notes","first_warning_local"].forEach(function(k){if(i[k]!=null)e[k]=i[k];});
         e.radius_nm=e.radius_nm||15;save("events",events);activeEv=id;save("activeEvent",id);
-        return {ok:true,event:e,area:evBox(e)};
+        ensureChart(e.lat,e.lon,e.radius_nm);   // the chart of the area (coast, depth, hazards), built by the Mac in the background
+        return {ok:true,event:e,area:evBox(e),chart:"la carta dell'area (costa, fondali, pericoli) si prepara in background"};
       }},
     load_weather:{description:"Scarica il vento a 10 m di tutti i modelli disponibili nell'area dell'evento attivo (AROME, ICON-D2, ICON-2I, UKMO, ICON-EU, ECMWF, GFS: quelli che la coprono) e la corrente superficiale, per le prossime ore. Serve prima di weather_outlook e route_scenarios.",
       input_schema:obj({hours:{type:"integer",description:"ore di previsione, default 72"}}),
@@ -2855,6 +3005,30 @@ function chatTools(){
         sequence:{type:"array",items:{type:"string"},description:"nomi delle boe nell'ordine del percorso"},
         start_line:obj({pin:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),committee:obj({lat:{type:"number"},lon:{type:"number"}},["lat","lon"]),source:{type:"string"}},["pin","committee","source"])}),
       run:function(i){pendingCourse=i;if(window.MRChat)MRChat.showCourse(i);return {status:"mostrato all'utente: aspetta la sua conferma (arriverà come messaggio)"};}},
+    boats:{description:"Le barche salvate in MaxRace (profili): nome, polare, pescaggio, fonte dati e quale è in uso.",
+      input_schema:obj({}),run:function(){return {boats:(profiles||[]).map(function(p){var d=p.data||{};return {name:p.name,in_use:p.id===activeId,polar:d.polar?(d.polar.name||"polare custom"):"polare demo",draft_m:d.hull&&fin(d.hull.draft)?d.hull.draft:null,source:srcText(d)};})};}},
+    select_boat:{description:"Mette in uso una delle barche salvate (per nome, anche parziale): cambia polare, pescaggio, manovre e la fonte dati di quel profilo. Usalo quando l'utente dice con che barca è.",
+      input_schema:obj({name:{type:"string"}},["name"]),run:function(i){
+        var q=String(i.name||"").toLowerCase().trim(),ps=profiles||[];
+        var hit=ps.filter(function(p){return p.name.toLowerCase()===q;})[0]||ps.filter(function(p){return p.name.toLowerCase().indexOf(q)>=0||q.indexOf(p.name.toLowerCase())>=0;})[0];
+        if(!hit)return {error:"nessuna barca salvata con quel nome",boats:ps.map(function(p){return p.name;})};
+        if(hit.id!==activeId)applyProfile(hit.id);
+        var d=hit.data||{};return {in_use:hit.name,polar:d.polar?(d.polar.name||"polare custom"):"polare demo",draft_m:hull.draft,source:srcText(d)};}},
+    make_document:{description:"Crea un documento da condividere (briefing, piano di regata, analisi): una presentazione A4 orizzontale con copertina e pagine. L'utente la vede come scheda in chat, la apre, la salva in PDF e la condivide (WhatsApp, mail). Usala quando la risposta è lunga (un briefing) o quando l'utente chiede un documento/PDF; in chat poi scrivi solo la sintesi in 2-3 frasi. Una pagina = un'idea: titolo, al massimo 4 numeri grandi, al massimo 5 punti brevi, una tabella o un grafico. I grafici li disegna l'app dai modelli meteo caricati: wind_speed, wind_direction, current. Ogni numero deve venire dagli strumenti o dai documenti; metti la fonte.",
+      input_schema:obj({title:{type:"string"},subtitle:{type:"string"},
+        slides:{type:"array",items:obj({title:{type:"string"},text:{type:"string"},bullets:{type:"array",items:{type:"string"}},
+          numbers:{type:"array",items:obj({label:{type:"string"},value:{type:"string"},note:{type:"string"}},["label","value"])},
+          table:obj({columns:{type:"array",items:{type:"string"}},rows:{type:"array",items:{type:"array",items:{type:"string"}}}},["columns","rows"]),
+          chart:obj({kind:{type:"string",enum:["wind_speed","wind_direction","current"]},hours:{type:"number",description:"ore da adesso, default 8"},from_local:{type:"string",description:"inizio HH:MM oggi, opzionale"}},["kind"]),
+          source:{type:"string"}},["title"])}},["title","slides"]),
+      run:function(i){
+        if(!window.MRDoc)throw new Error("documenti non disponibili");
+        var ev=evActive();
+        var slides=(i.slides||[]).map(function(sl){var o=Object.assign({},sl);if(sl.chart)o.chart=docChart(sl.chart);return o;});
+        var doc={id:"d"+Date.now().toString(36),title:i.title,subtitle:i.subtitle||"",made:Date.now(),event:ev?ev.name+(ev.place?" · "+ev.place:""):"",boat:boatName||"",slides:slides};
+        var missing=slides.filter(function(x,k){return i.slides[k].chart&&!x.chart;}).map(function(x){return x.title;});
+        docSave(doc);if(window.MRChat)MRChat.showDoc(doc);
+        return {shown:true,pages:slides.length+1,charts_without_data:missing.length?missing:undefined,note:missing.length?"per quei grafici serve load_weather":undefined};}},
     calibration:{description:"Le tarature di questa barca: lo storico (velocità/bussola e manovre, con data, vento e se erano utilizzabili) e le correzioni in uso; quanto manca alla partenza. Per decidere se proporre la routine di calibrazione.",
       input_schema:obj({}),run:function(){return {history:calHist.slice(-10).map(function(c){return {when:localT(c.t),type:c.type,tws_kn:c.tws,result:c.result};}),in_use:{speed_factor:corr.k,compass_offset_deg:corr.off},
         minutes_to_start:window.MRCalRoutine&&isFinite(MRCalRoutine.minutesToStart())?Math.round(MRCalRoutine.minutesToStart()):null,wind_now_kn:fin(S.tws)?+S.tws.toFixed(1):null};}},
@@ -4248,7 +4422,7 @@ var dlg=$("dlg");
 $("setBtn").onclick=function(){
   $("skUrl").value=load("skurl","");
   var nm=load("nmea",{});$("nmProto").value=nm.proto||"tcp";$("nmHost").value=nm.host||"";$("nmPort").value=nm.port||"";
-  $("nmBridge").value=nm.bridge||(/^https?:/.test(location.protocol)&&!/claude/.test(location.host)?location.origin:"http://localhost:8765");$("damp").value=damp;$("btwIn").value=manualBtw!=null?manualBtw:"";$("mRate").value=manv.rate;$("mTack").value=manv.tack;$("mLuff").value=manv.luff;$("bowIn").value=bowOff;
+  $("nmBridge").value=nm.bridge||(/^https?:/.test(location.protocol)&&!/claude/.test(location.host)?location.origin:"http://localhost:8765");$("damp").value=damp;$("laySec").value=LAY_SEC;$("laySecV").textContent=LAY_SEC;$("btwIn").value=manualBtw!=null?manualBtw:"";$("mRate").value=manv.rate;$("mTack").value=manv.tack;$("mLuff").value=manv.luff;$("bowIn").value=bowOff;
   if(!P.demo)$("polarIn").value=polarToText(P);
   $("boatIn").value=boatName;
   dlg.showModal();
@@ -4272,6 +4446,7 @@ function applyDigits(){
 [].forEach.call(document.querySelectorAll("#digitSeg button"),function(b){b.onclick=function(){digits=b.getAttribute("data-d");save("digits",digits);applyDigits();};});
 applyDigits();
 $("damp").oninput=function(e){damp=Number(e.target.value);save("damp",damp);};
+$("laySec").oninput=function(e){LAY_SEC=Number(e.target.value);save("laySec",LAY_SEC);$("laySecV").textContent=LAY_SEC;};
 
 function setSource(s){
   source=s;$("srcSim").setAttribute("aria-pressed",s==="sim");$("srcSK").setAttribute("aria-pressed",s==="sk");$("srcNM").setAttribute("aria-pressed",s==="nmea");$("srcGPS").setAttribute("aria-pressed",s==="gps");
@@ -4969,12 +5144,14 @@ function helmSet(on){helm.on=on;helm.to=null;helm.rud=0;helm.hold=NaN;var b=docu
 <script src="coast-liguria.js"></script>
 <script src="depth-liguria.js"></script>
 <script src="hazards-liguria.js"></script>
+<script src="chartpack.js"></script>
 <script src="voicepack.js"></script>
 <script src="wx.js"></script>
 <script src="llm.js"></script>
 <script src="voice.js"></script>
 <script src="chat.js"></script>
 <script src="calroutine.js"></script>
+<script src="brief.js"></script>
 <script>
 // voice settings and the mic button state (voice.js)
 (function(){

@@ -1,0 +1,168 @@
+{
+ "id": "cip2627",
+ "name": "XXXVI Campionato Invernale del Ponente (Varazze)",
+ "albo": "https://www.racingrulesofsailing.org/documents/15881/event",
+ "docs": [
+  {
+   "id": "205488",
+   "title": "Comunicato dei link pubblici",
+   "date": "2026-09-07",
+   "first": "2026-12-06T18:08:09.077Z",
+   "file": "205488.pdf",
+   "bytes": 27904
+  },
+  {
+   "id": "208058",
+   "title": "Bando Campionato Invernale del Ponente 2026-2027",
+   "date": "2026-09-21",
+   "first": "2026-12-06T18:08:12.796Z",
+   "file": "208058.pdf",
+   "bytes": 407141
+  },
+  {
+   "id": "213161",
+   "title": "Comunicati ai concorrenti -- 01 Modifica al Bando di Regata",
+   "date": "2026-10-21",
+   "first": "2026-12-06T18:08:13.426Z",
+   "file": "213161.pdf",
+   "bytes": 32194
+  },
+  {
+   "id": "214925",
+   "title": "Istruzioni di Regata",
+   "date": "2026-11-03",
+   "first": "2026-12-06T18:08:21.592Z",
+   "file": "214925.pdf",
+   "bytes": 555933
+  },
+  {
+   "id": "215099",
+   "title": "Comunicati ai concorrenti -- 02 Cambio sede Briefing",
+   "date": "2026-11-05",
+   "first": "2026-12-06T18:08:22.903Z",
+   "file": "215099.pdf",
+   "bytes": 23392
+  },
+  {
+   "id": "215102",
+   "title": "Elenco Iscritti 05-11-2026",
+   "date": "2026-11-05",
+   "first": "2026-12-06T18:08:29.069Z",
+   "file": "215102.pdf",
+   "bytes": 322929
+  },
+  {
+   "id": "215489",
+   "title": "Classifica P1 del 08/11/2026",
+   "date": "2026-11-08",
+   "first": "2026-12-06T18:08:45.334Z",
+   "file": "215489.pdf",
+   "bytes": 664180
+  },
+  {
+   "id": "215491",
+   "title": "Classifica P1 SINGOLI ISCRITTI del 08/11/2026",
+   "date": "2026-11-08",
+   "first": "2026-12-06T18:08:47.460Z",
+   "file": "215491.pdf",
+   "bytes": 94007
+  },
+  {
+   "id": "215499",
+   "title": "Classifiche P2 del 08/11/2026",
+   "date": "2026-11-08",
+   "first": "2026-12-06T18:09:02.385Z",
+   "file": "215499.pdf",
+   "bytes": 656971
+  },
+  {
+   "id": "215501",
+   "title": "Classifiche P2 SINGOLI ISCRITTI del 08/11/2026",
+   "date": "2026-11-08",
+   "first": "2026-12-06T18:09:05.252Z",
+   "file": "215501.pdf",
+   "bytes": 93722
+  },
+  {
+   "id": "217333",
+   "title": "Comunicati ai concorrenti -- 03 Interdizione alla Navigazione specchio acqueo antistante Celle Ligure",
+   "date": "2026-11-26",
+   "first": "2026-12-06T18:09:06.824Z",
+   "file": "217333.pdf",
+   "bytes": 26051
+  },
+  {
+   "id": "217517",
+   "title": "Classifiche P3 del 28/11/2026",
+   "date": "2026-11-28",
+   "first": "2026-12-06T18:09:30.313Z",
+   "file": "217517.pdf",
+   "bytes": 1334653
+  },
+  {
+   "id": "217518",
+   "title": "Classifiche P4 del 28/11/2026",
+   "date": "2026-11-28",
+   "first": "2026-12-06T18:09:56.056Z",
+   "file": "217518.pdf",
+   "bytes": 1340323
+  },
+  {
+   "id": "217620",
+   "title": "Classifica P6 del 29/11/2026",
+   "date": "2026-11-29",
+   "first": "2026-12-06T18:10:36.967Z",
+   "file": "217620.pdf",
+   "bytes": 707274
+  },
+  {
+   "id": "217939",
+   "title": "Comunicati ai concorrenti -- 04 Rimozione interdizione alla navigazione specchio acqueo antistante Celle Ligure e Varazze",
+   "date": "2026-12-05",
+   "first": "2026-12-06T18:10:38.089Z",
+   "file": "217939.pdf",
+   "bytes": 23095
+  },
+  {
+   "id": "218091",
+   "title": "Classifiche P7 Orc e Monotipi P6 Gran Crociera e Libera",
+   "date": "2026-12-05",
+   "first": "2026-12-06T18:11:08.127Z",
+   "file": "218091.pdf",
+   "bytes": 1327819
+  },
+  {
+   "id": "218109",
+   "title": "Classifiche P5 con aggiornamento Proteste",
+   "date": "2026-12-05",
+   "first": "2026-12-06T18:10:23.921Z",
+   "file": "218109.pdf",
+   "bytes": 1339331
+  },
+  {
+   "id": "218242",
+   "title": "Classifiche P8 Orc e Monotipi e P7 Gran Crociera e Libera",
+   "date": "2026-12-06",
+   "first": "2026-12-06T18:11:33.387Z",
+   "file": "218242.pdf",
+   "bytes": 1353082
+  },
+  {
+   "id": "218243",
+   "title": "Classifiche P9 Orc e Monotipi e P8 Gran Crociera e Libera",
+   "date": "2026-12-06",
+   "first": "2026-12-06T18:12:00.702Z",
+   "file": "218243.pdf",
+   "bytes": 1328977
+  },
+  {
+   "id": "218244",
+   "title": "Classifica Generale del 06/12/2026 con 1 scarto",
+   "date": "2026-12-06",
+   "first": "2026-12-06T18:12:23.348Z",
+   "file": "218244.pdf",
+   "bytes": 1141446
+  }
+ ],
+ "checked": "2026-12-12T16:59:21.830Z"
+}

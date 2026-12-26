@@ -1,0 +1,15 @@
+{
+ "model": "arome",
+ "run": "2026-12-26T09:00:00Z",
+ "made": "2026-12-26T13:10:44.697Z",
+ "steps": 43,
+ "hours": 42,
+ "box": [
+  43.5,
+  7.3,
+  44.7,
+  10.3
+ ],
+ "bytes": 2988280,
+ "source": "Meteo-France AROME 0.01 (data.gouv.fr), Licence Ouverte 2.0"
+}
